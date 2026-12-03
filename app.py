@@ -49,7 +49,7 @@ def _seed_default_sites():
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def _run_scan_bg'site: dict, mode: str):
+def _run_scan_bg(site: dict, mode: str):
     scan_id = scanner.run_scan(site, mode)
     _active_scans.pop(scan_id, None)
 
