@@ -10,6 +10,8 @@ from flask import (Flask, render_template, request, redirect, url_for,
 
 import db
 import scanner
+import keepa_client
+import discord_client
 from scrapers import REGISTRY
 
 logging.basicConfig(
@@ -24,15 +26,17 @@ app.secret_key = os.environ.get("SECRET_KEY", "change-me-in-production")
 _active_scans: dict[int, threading.Thread] = {}
 
 
-# ── Bootstrap ─────────────────────────────────────────────────────────────────
+# ── Bootstrap ─────────────────────────────────────────────────────────────────────────────────
 
 @app.before_request
 def _ensure_db():
     db.init_db()
     _seed_default_sites()
+    _apply_settings()
 
 
 _seeded = False
+_settings_applied = False
 
 def _seed_default_sites():
     global _seeded
@@ -46,8 +50,29 @@ def _seed_default_sites():
         config={},
     )
 
+    # Seed settings defaults from env vars if not already in DB
+    env_keepa   = os.environ.get("KEEPA_API_KEY", "")
+    env_webhook = os.environ.get("DISCORD_WEBHOOK", "")
+    if env_keepa and not db.get_setting("keepa_api_key"):
+        db.set_setting("keepa_api_key", env_keepa)
+    if env_webhook and not db.get_setting("discord_webhook"):
+        db.set_setting("discord_webhook", env_webhook)
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _apply_settings():
+    """Apply DB settings to clients (called once per process)."""
+    global _settings_applied
+    if _settings_applied:
+        return
+    _settings_applied = True
+    s = db.get_all_settings()
+    if s.get("keepa_api_key"):
+        keepa_client.configure(s["keepa_api_key"])
+    if s.get("discord_webhook"):
+        discord_client.configure(s["discord_webhook"])
+
+
+# ── Helpers ─────────────────────────────────────────────────────────────────────────────────
 
 def _run_scan_bg(site: dict, mode: str):
     scan_id = scanner.run_scan(site, mode)
@@ -61,7 +86,7 @@ def _is_scanning(site_id: int) -> bool:
     return False
 
 
-# ── Routes ────────────────────────────────────────────────────────────────────
+# ── Routes ─────────────────────────────────────────────────────────────────────────────────
 
 @app.route("/")
 def index():
@@ -168,7 +193,93 @@ def api_leads():
     return jsonify(db.get_leads(limit=200, min_roi=min_roi))
 
 
-# ── Run ───────────────────────────────────────────────────────────────────────
+@app.route("/api/scan/<int:scan_id>/logs")
+def api_scan_logs(scan_id):
+    logs = scanner.get_scan_logs(scan_id)
+    scan = next((s for s in db.get_scans(limit=100) if s["id"] == scan_id), None)
+    return jsonify({
+        "logs": logs,
+        "status": scan["status"] if scan else "unknown",
+    })
+
+
+@app.route("/settings", methods=["GET"])
+def settings_page():
+    s = db.get_all_settings()
+    defaults = {
+        "keepa_api_key":  os.environ.get("KEEPA_API_KEY", ""),
+        "discord_webhook": os.environ.get("DISCORD_WEBHOOK", ""),
+        "min_roi":    "15",
+        "min_profit": "1.00",
+        "max_bsr":    "300000",
+    }
+    # Merge DB values over defaults
+    for k, v in s.items():
+        if v:
+            defaults[k] = v
+    # Convert stored decimals to display format
+    try:
+        defaults["min_roi"] = str(int(float(defaults.get("min_roi", "0.15") or "0.15") *
+                                      (100 if float(defaults.get("min_roi", "1")) < 2 else 1)))
+    except Exception:
+        pass
+    return render_template("settings.html", s=defaults)
+
+
+@app.route("/settings", methods=["POST"])
+def settings_save():
+    keepa_key   = request.form.get("keepa_api_key", "").strip()
+    webhook     = request.form.get("discord_webhook", "").strip()
+    min_roi_pct = request.form.get("min_roi", "15").strip()
+    min_profit  = request.form.get("min_profit", "1.00").strip()
+    max_bsr     = request.form.get("max_bsr", "300000").strip()
+
+    # Validate
+    errors = []
+    try:
+        roi_val = float(min_roi_pct) / 100.0
+        if roi_val <= 0:
+            errors.append("Min ROI must be > 0")
+    except ValueError:
+        errors.append("Min ROI must be a number")
+        roi_val = 0.15
+
+    try:
+        profit_val = float(min_profit)
+    except ValueError:
+        errors.append("Min profit must be a number")
+        profit_val = 1.0
+
+    try:
+        bsr_val = int(max_bsr)
+    except ValueError:
+        errors.append("Max BSR must be an integer")
+        bsr_val = 300_000
+
+    if errors:
+        for e in errors:
+            flash(e, "error")
+        return redirect(url_for("settings_page"))
+
+    if keepa_key:
+        db.set_setting("keepa_api_key", keepa_key)
+        keepa_client.configure(keepa_key)
+    if webhook:
+        db.set_setting("discord_webhook", webhook)
+        discord_client.configure(webhook)
+    db.set_setting("min_roi",    str(roi_val))
+    db.set_setting("min_profit", str(profit_val))
+    db.set_setting("max_bsr",    str(bsr_val))
+
+    # Reset apply flag so changes take effect next request
+    global _settings_applied
+    _settings_applied = False
+
+    flash("Settings saved.", "success")
+    return redirect(url_for("settings_page"))
+
+
+# ── Run ─────────────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
     db.init_db()
