@@ -217,8 +217,8 @@
                     {% set dur = (sc.finished_at[:19] | string) %}
                     {{ dur[-5:] }}
                   {% elif sc.status == 'running' %}
-                    <span class="pulse">â¦</span>
-                  {% else %}{{% endif %}
+                    <span class="pulse">...</span>
+                  {% else %}-{% endif %}
                 </td>
                 <td>
                   <button class="btn btn-sm"
