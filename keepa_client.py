@@ -12,6 +12,13 @@ KEEPA_BASE = "https://api.keepa.com"
 DOMAIN     = 2   # amazon.co.uk
 
 
+def configure(api_key: str):
+    """Override the API key at runtime (e.g. from DB settings)."""
+    global KEEPA_KEY
+    if api_key:
+        KEEPA_KEY = api_key
+
+
 def _request(endpoint: str, params: dict) -> dict | None:
     params["key"] = KEEPA_KEY
     try:
