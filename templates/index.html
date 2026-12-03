@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arb Dashboard</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<style>
+  :root {
+    --pink:      #e91e63;
+    --pink-dark: #c2185b;
+    --bg:        #0f0f13;
+    --card:      #18181f;
+    --border:    #2a2a35;
+    --text:      #e8e8f0;
+    --muted:     #888;
+    --green:     #22c55e;
+    --amber:     #f59e0b;
+    --red:       #ef4444;
+  }
+  body { background: var(--bg); color: var(--text); font-family: 'Segoe UI', system-ui, sans-serif; }
+  .navbar { background: #12121a !important; border-bottom: 1px solid var(--border); }
+  .navbar-brand { color: var(--pink) !important; font-weight: 700; letter-spacing: .5px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; }
+  .card-header { background: transparent; border-bottom: 1px solid var(--border); font-weight: 600; }
+  .stat-card { text-align: center; padding: 1.2rem 1rem; }
+  .stat-val { font-size: 2rem; font-weight: 700; line-height: 1.1; }
+  .stat-lbl { font-size: .75rem; color: var(--muted); text-transform: uppercase; letter-spacing: .8px; margin-top: .2rem; }
+  .badge-pink { background: var(--pink); color: #fff; }
+  .badge-green { background: #14532d; color: var(--green); }
+  .badge-amber { background: #451a03; color: var(--amber); }
+  .badge-red   { background: #450a0a; color: var(--red); }
+  .table { color: var(--text); --bs-table-bg: transparent; --bs-table-striped-bg: rgba(255,255,255,.03); }
+  .table th { color: var(--muted); font-size: .72rem; text-transform: uppercase; letter-spacing: .7px; border-color: var(--border); font-weight: 500; }
+  .table td { border-color: var(--border); font-size: .82rem; vertical-align: middle; }
+  .table a { color: #60a5fa; text-decoration: none; }
+  .table a:hover { text-decoration: underline; }
+  .btn-pink { background: var(--pink); border: none; color: #fff; }
+  .btn-pink:hover { background: var(--pink-dark); color: #fff; }
+  .btn-outline-pink { border: 1px solid var(--pink); color: var(--pink); background: transparent; }
+  .btn-outline-pink:hover { background: var(--pink); color: #fff; }
+  .form-control, .form-select { background: #111118; border: 1px solid var(--border); color: var(--text); }
+  .form-control:focus, .form-select:focus { background: #111118; border-color: var(--pink); color: var(--text); box-shadow: 0 0 0 2px rgba(233,30,99,.2); }
+  .modal-content { background: var(--card); border: 1px solid var(--border); }
+  .modal-header { border-bottom: 1px solid var(--border); }
+  .modal-footer { border-top: 1px solid var(--border); }
+  .site-row { display: flex; align-items: center; gap: .5rem; padding: .6rem .8rem; border-radius: 8px; border: 1px solid var(--border); background: #111118; margin-bottom: .4rem; }
+  .site-row .site-name { font-weight: 600; flex: 1; }
+  .pulse { animation: pulse 1.5s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+  .roi-high { color: var(--green); font-weight: 700; }
+  .roi-mid  { color: var(--amber); font-weight: 600; }
+  .roi-low  { color: var(--muted); }
+  .flash-success { background: #14532d; color: var(--green); border: 1px solid #166534; padding: .5rem 1rem; border-radius: 8px; margin-bottom: 1rem; font-size: .85rem; }
+  .flash-error   { background: #450a0a; color: var(--red);   border: 1px solid #7f1d1d; padding: .5rem 1rem; border-radius: 8px; margin-bottom: 1rem; font-size: .85rem; }
+  .flash-warning { background: #451a03; color: var(--amber); border: 1px solid #78350f; padding: .5rem 1rem; border-radius: 8px; margin-bottom: 1rem; font-size: .85rem; }
+  .scan-status-done    { color: var(--green); }
+  .scan-status-running { color: var(--amber); }
+  .scan-status-error   { color: var(--red); }
+  .empty-state { text-align: center; padding: 2.5rem 1rem; color: var(--muted); }
+  .empty-state i { font-size: 2.5rem; display: block; margin-bottom: .5rem; }
+</style>
+</head>
+<body>
+
+<nav class="navbar navbar-dark sticky-top px-3 py-2">
+  <span class="navbar-brand"><i class="bi bi-graph-up-arrow me-2"></i>Arb Dashboard</span>
+  <div class="d-flex gap-2 align-items-center">
+    <span class="text-muted" style="font-size:.75rem" id="last-refresh">Auto-refresh: 30s</span>
+    <a href="/leads" class="btn btn-outline-pink btn-sm"><i class="bi bi-trophy me-1"></i>All Leads</a>
+  </div>
+</nav>
+
+<div class="container-fluid px-3 py-3" style="max-width:1400px">
+
+  {% for cat, msg in get_flashed_messages(with_categories=True) %}
+  <div class="flash-{{ cat }}"><i class="bi bi-{{ 'check-circle' if cat=='success' else 'exclamation-triangle' }} me-1"></i>{{ msg }}</div>
+  {% endfor %}
+
+  <!-- ── Stats row ── -->
+  <div class="row g-3 mb-3">
+    {% set stat_items = [
+      (stats.total_products, 'Products Tracked', 'bi-box-seam', '#60a5fa'),
+      (stats.total_leads,    'Total Leads Found', 'bi-trophy', '#22c55e'),
+      (stats.total_scans,    'Scans Run', 'bi-arrow-repeat', '#a78bfa'),
+      ('%.0f%%' | format(stats.top_roi * 100 if stats.top_roi else 0), 'Best ROI Found', 'bi-fire', '#f59e0b'),
+    ] %}
+    {% for val, lbl, icon, color in stat_items %}
+    <div class="col-6 col-md-3">
+      <div class="card stat-card">
+        <i class="bi {{ icon }}" style="font-size:1.4rem;color:{{ color }}"></i>
+        <div class="stat-val" style="color:{{ color }}">{{ val }}</div>
+        <div class="stat-lbl">{{ lbl }}</div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="row g-3">
+
+    <!-- ── Sites panel ── -->
+    <div class="col-12 col-lg-4">
+      <div class="card h-100">
+        <div class="card-header d-flex align-items-center justify-content-between px-3 py-2">
+          <span><i class="bi bi-globe me-2" style="color:var(--pink)"></i>Sites</span>
+          <button class="btn btn-pink btn-sm" data-bs-toggle="modal" data-bs-target="#addSiteModal">
+            <i class="bi bi-plus-lg"></i> Add Site
+          </button>
+        </div>
+        <div class="card-body p-2">
+          {% if not sites %}
+          <div class="empty-state"><i class="bi bi-globe-americas"></i>No sites yet — add one above</div>
+          {% endif %}
+          {% for site in sites %}
+          <div class="site-row">
+            <div>
+              <span class="badge {{ 'badge-green' if site.enabled else 'badge-red' }} me-1">
+                {{ 'ON' if site.enabled else 'OFF' }}
+              </span>
+              {% if site.id in active_site_ids %}
+              <span class="badge badge-amber pulse">⚡ Scanning</span>
+              {% endif %}
+            </div>
+            <div class="site-name">
+              <div>{{ site.name }}</div>
+              <div style="font-size:.7rem;color:var(--muted)">{{ site.scraper_key }}</div>
+            </div>
+            <div class="d-flex flex-column gap-1 align-items-end">
+              <!-- Scan buttons -->
+              <div class="d-flex gap-1">
+                <form method="post" action="/scan/start">
+                  <input type="hidden" name="site_id" value="{{ site.id }}">
+                  <input type="hidden" name="mode" value="new_arrivals">
+                  <button class="btn btn-pink btn-sm" {% if site.id in active_site_ids %}disabled{% endif %}>
+                    <i class="bi bi-stars"></i> New
+                  </button>
+                </form>
+                <form method="post" action="/scan/start">
+                  <input type="hidden" name="site_id" value="{{ site.id }}">
+                  <input type="hidden" name="mode" value="full">
+                  <button class="btn btn-outline-pink btn-sm" {% if site.id in active_site_ids %}disabled{% endif %}>
+                    <i class="bi bi-database"></i> Full
+                  </button>
+                </form>
+              </div>
+              <!-- Toggle / delete -->
+              <div class="d-flex gap-1">
+                <form method="post" action="/sites/{{ site.id }}/toggle">
+                  <input type="hidden" name="enabled" value="{{ '0' if site.enabled else '1' }}">
+                  <button class="btn btn-sm" style="background:#222;color:var(--muted);border:1px solid var(--border)">
+                    {{ 'Pause' if site.enabled else 'Enable' }}
+                  </button>
+                </form>
+                <form method="post" action="/sites/{{ site.id }}/delete"
+                      onsubmit="return confirm('Delete {{ site.name }}?')">
+                  <button class="btn btn-sm" style="background:#450a0a;color:var(--red);border:1px solid #7f1d1d">
+                    <i class="bi bi-trash"></i>
+                  </button>
+                </form>
+              </div>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Recent scans ── -->
+    <div class="col-12 col-lg-8">
+      <div class="card">
+        <div class="card-header px-3 py-2">
+          <i class="bi bi-clock-history me-2" style="color:var(--pink)"></i>Recent Scans
+        </div>
+        <div class="card-body p-0">
+          {% if not scans %}
+          <div class="empty-state"><i class="bi bi-search"></i>No scans yet — press New or Full scan</div>
+          {% else %}
+          <div class="table-responsive">
+            <table class="table table-sm table-striped mb-0">
+              <thead><tr>
+                <th>#</th><th>Site</th><th>Mode</th><th>Status</th>
+                <th>Products</th><th>New</th><th>Leads</th><th>Started</th><th>Duration</th>
+              </tr></thead>
+              <tbody>
+              {% for sc in scans %}
+              <tr>
+                <td class="text-muted">{{ sc.id }}</td>
+                <td>{{ sc.site_name }}</td>
+                <td><span class="badge" style="background:#1e1b4b;color:#a5b4fc">{{ sc.mode }}</span></td>
+                <td>
+                  {% if sc.status == 'done' %}
+                    <span class="scan-status-done"><i class="bi bi-check-circle-fill"></i> Done</span>
+                  {% elif sc.status == 'running' %}
+                    <span class="scan-status-running pulse"><i class="bi bi-arrow-repeat"></i> Running</span>
+                  {% else %}
+                    <span class="scan-status-error"><i class="bi bi-x-circle-fill"></i> Error</span>
+                  {% endif %}
+                </td>
+                <td>{{ sc.products_seen or '—' }}</td>
+                <td>
+                  {% if sc.new_products %}
+                  <span class="badge badge-green">+{{ sc.new_products }}</span>
+                  {% else %}—{% endif %}
+                </td>
+                <td>
+                  {% if sc.leads_found %}
+                  <span class="badge badge-pink">{{ sc.leads_found }}</span>
+                  {% else %}—{% endif %}
+                </td>
+                <td style="color:var(--muted)">{{ sc.started_at[:16].replace('T',' ') }}</td>
+                <td style="color:var(--muted)">
+                  {% if sc.finished_at %}
+                    {% set dur = (sc.finished_at[:19] | string) %}
+                    {{ dur[-5:] }}
+                  {% elif sc.status == 'running' %}
+                    <span class="pulse">…</span>
+                  {% else %}—{% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+
+  </div><!-- /row -->
+
+  <!-- ── Latest leads ── -->
+  <div class="card mt-3">
+    <div class="card-header px-3 py-2 d-flex align-items-center justify-content-between">
+      <span><i class="bi bi-trophy-fill me-2" style="color:#f59e0b"></i>Latest Leads</span>
+      <a href="/leads" class="btn btn-sm btn-outline-pink">View all</a>
+    </div>
+    <div class="card-body p-0">
+      {% if not leads %}
+      <div class="empty-state"><i class="bi bi-trophy"></i>No leads yet — run a scan to find profitable products</div>
+      {% else %}
+      <div class="table-responsive">
+        <table class="table table-sm table-striped mb-0">
+          <thead><tr>
+            <th>Product</th><th>Site</th><th>ASIN</th><th>Cost ex</th><th>Sell</th>
+            <th>Profit</th><th>ROI</th><th>BSR</th><th>Sales/mo</th><th>Sellers</th>
+            <th>Links</th>
+          </tr></thead>
+          <tbody>
+          {% for l in leads[:20] %}
+          <tr>
+            <td style="max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+              {{ l.title or '—' }}
+            </td>
+            <td><span class="badge badge-amber">{{ l.site_name }}</span></td>
+            <td>
+              {% if l.asin %}
+              <a href="https://www.amazon.co.uk/dp/{{ l.asin }}" target="_blank">{{ l.asin }}</a>
+              {% else %}—{% endif %}
+            </td>
+            <td>£{{ '%.2f' | format(l.cost_ex or 0) }}</td>
+            <td>£{{ '%.2f' | format(l.amazon_price or 0) }}</td>
+            <td style="color:var(--green);font-weight:600">£{{ '%.2f' | format(l.profit or 0) }}</td>
+            <td class="{{ 'roi-high' if l.roi >= 0.30 else 'roi-mid' if l.roi >= 0.15 else 'roi-low' }}">
+              {{ '%.1f' | format((l.roi or 0) * 100) }}%
+            </td>
+            <td>{{ '%d' | format(l.bsr) if l.bsr else '—' }}</td>
+            <td>{{ '%d' | format(l.monthly_sales) if l.monthly_sales else '—' }}</td>
+            <td>{{ l.sellers or '—' }}</td>
+            <td>
+              <div class="d-flex gap-1">
+                {% if l.cc_url %}
+                <a href="{{ l.cc_url }}" target="_blank" title="CC Page" class="btn btn-sm"
+                   style="background:#1e1b4b;color:#a5b4fc;padding:2px 6px;font-size:.7rem">CC</a>
+                {% endif %}
+                {% if l.asin %}
+                <a href="https://www.amazon.co.uk/dp/{{ l.asin }}" target="_blank" class="btn btn-sm"
+                   style="background:#451a03;color:#fb923c;padding:2px 6px;font-size:.7rem">AMZ</a>
+                {% endif %}
+                {% if l.ean %}
+                <a href="https://sas.selleramp.com/sas/lookup/?search_term={{ l.ean }}&sas_cost_price={{ '%.2f' | format(l.cost_inc or 0) }}"
+                   target="_blank" class="btn btn-sm"
+                   style="background:#14532d;color:#4ade80;padding:2px 6px;font-size:.7rem">SAS</a>
+                {% endif %}
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+</div><!-- /container -->
+
+<!-- ── Add Site Modal ── -->
+<div class="modal fade" id="addSiteModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-plus-circle me-2" style="color:var(--pink)"></i>Add New Site</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <form method="post" action="/sites/add">
+      <div class="modal-body">
+        <div class="mb-3">
+          <label class="form-label text-muted" style="font-size:.8rem">Site Name *</label>
+          <input type="text" name="name" class="form-control" placeholder="e.g. Beautyland" required>
+        </div>
+        <div class="mb-3">
+          <label class="form-label text-muted" style="font-size:.8rem">Base URL *</label>
+          <input type="url" name="base_url" class="form-control" placeholder="https://example.co.uk" required>
+        </div>
+        <div class="mb-3">
+          <label class="form-label text-muted" style="font-size:.8rem">Scraper *</label>
+          <select name="scraper_key" class="form-select">
+            {% for key in scrapers %}
+            <option value="{{ key }}">{{ key }}</option>
+            {% endfor %}
+          </select>
+          <div class="form-text text-muted" style="font-size:.72rem">
+            To add a new site type, create <code>scrapers/your_site.py</code> and register it in <code>scrapers/__init__.py</code>
+          </div>
+        </div>
+        <div class="mb-3">
+          <label class="form-label text-muted" style="font-size:.8rem">Config JSON (optional)</label>
+          <textarea name="config_json" class="form-control" rows="2" placeholder="{}">{}</textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-pink">Add Site</button>
+      </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+// Auto-refresh every 30s if a scan is running
+(function() {
+  const hasRunning = document.querySelector('.pulse') !== null;
+  let countdown = 30;
+  const lbl = document.getElementById('last-refresh');
+  if (hasRunning) {
+    const iv = setInterval(() => {
+      countdown--;
+      if (lbl) lbl.textContent = `Refreshing in ${countdown}s…`;
+      if (countdown <= 0) { clearInterval(iv); location.reload(); }
+    }, 1000);
+  } else {
+    if (lbl) lbl.textContent = '';
+  }
+})();
+</script>
+</body>
+</html>
