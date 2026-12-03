@@ -11,7 +11,7 @@ SAS_BASE  = "https://sas.selleramp.com/sas/lookup/"
 
 
 def _sas(ean: str, cost_inc: float) -> str:
-    return f"{SAS_BASE}?search_term={encodeURIComponent(str(ean))}&sas_cost_price={round(cost_inc, 2)}"
+    return f"{SAS_BASE}?search_term={urllib.parse.quote(str(ean))}&sas_cost_price={round(cost_inc, 2)}"
 
 
 def _fp(v) -> str:
@@ -49,14 +49,14 @@ def post_lead(lead: dict, product: dict) -> bool:
         {"name": "💷 Cost (ex VAT)", "value": _fp(lead.get("cost_ex")),  "inline": True},
         {"name": "💰 New Price",      "value": _fp(lead.get("cost_ex")),  "inline": True},
         {"name": "💷 Cost (inc VAT)", "value": _fp(cost_inc),             "inline": True},
-        {"name": "🏷️ Amazon Price",  "value": _fp(sell),            "inline": True},
+        {"name": "🏯️ Amazon Price",  "value": _fp(sell),                 "inline": True},
         {"name": "📈 ROI",            "value": f"{roi*100:.1f}%",          "inline": True},
         {"name": "💰 Profit",         "value": _fp(pft),                  "inline": True},
         {"name": "📦 BSR",            "value": f"{bsr:,}" if bsr else "—", "inline": True},
         {"name": "🔄 Est. Sales/mo",  "value": f"{monthly:,}" if monthly else "—", "inline": True},
         {"name": "👥 Sellers",        "value": str(sellers),              "inline": True},
         {"name": "💸 FBA + Ref Fee",  "value": f"{_fp(fba_fee)} + {ref_pct}%", "inline": True},
-        {"name": "📊 Stock",          "value": "✅ In Stock",          "inline": True},
+        {"name": "📊 Stock",          "value": "✅ In Stock",             "inline": True},
         {"name": "🔢 EAN (copy)",     "value": f"`{ean}`" if ean else "—", "inline": True},
     ]
 
