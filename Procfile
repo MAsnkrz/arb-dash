@@ -1,1 +1,1 @@
-web: gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 300
+web: python3 -c "import glob,sys; bad=[f for f in glob.glob('**/*.py',recursive=True) if b'\x00' in open(f,'rb').read()]; bad and (print('NULL:',bad),sys.exit(1)) or print('clean')" && gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 300
