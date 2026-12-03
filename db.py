@@ -73,13 +73,19 @@ def init_db():
             finished_at  TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS settings (
+            key        TEXT PRIMARY KEY,
+            value      TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
         CREATE INDEX IF NOT EXISTS idx_products_site ON products(site_id);
         CREATE INDEX IF NOT EXISTS idx_leads_scan ON leads(scan_id);
         CREATE INDEX IF NOT EXISTS idx_leads_roi ON leads(roi DESC);
         """)
 
 
-# ── Sites ──────────────────────────────────────────────────────────────────────
+# ── Sites ──────────────────────────────────────────────────────────────────────────────
 
 def upsert_site(name, base_url, scraper_key, config=None):
     with get_conn() as conn:
@@ -108,7 +114,7 @@ def delete_site(site_id):
         conn.execute("DELETE FROM sites WHERE id=?", (site_id,))
 
 
-# ── Products ───────────────────────────────────────────────────────────────────
+# ── Products ───────────────────────────────────────────────────────────────────────────────
 
 def upsert_product(site_id, external_id, url, title=None, ean=None, price_ex=None):
     """Returns (product_id, is_new)."""
@@ -147,7 +153,7 @@ def get_products(site_id=None, limit=200):
         return [dict(r) for r in rows]
 
 
-# ── Scans ──────────────────────────────────────────────────────────────────────
+# ── Scans ──────────────────────────────────────────────────────────────────────────────
 
 def start_scan(site_id, mode="new_arrivals"):
     with get_conn() as conn:
@@ -177,7 +183,7 @@ def get_scans(limit=50):
         return [dict(r) for r in rows]
 
 
-# ── Leads ──────────────────────────────────────────────────────────────────────
+# ── Leads ──────────────────────────────────────────────────────────────────────────────
 
 def insert_lead(product_id, scan_id, data: dict):
     with get_conn() as conn:
@@ -214,6 +220,30 @@ def get_leads(limit=200, min_roi=0.0):
             LIMIT ?
         """, (min_roi, limit)).fetchall()
         return [dict(r) for r in rows]
+
+
+# ── Settings ──────────────────────────────────────────────────────────────────────────────
+
+def get_setting(key: str, default: str = "") -> str:
+    with get_conn() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+
+def set_setting(key: str, value: str):
+    now = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        conn.execute("""
+            INSERT INTO settings (key, value, updated_at)
+            VALUES (?,?,?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+        """, (key, value, now))
+
+
+def get_all_settings() -> dict:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        return {r["key"]: r["value"] for r in rows}
 
 
 def get_stats():
