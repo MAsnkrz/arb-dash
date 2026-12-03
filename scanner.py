@@ -3,12 +3,43 @@ Core scan orchestrator.
 Called from app.py in a background thread.
 """
 import logging, time
+from collections import deque
 from datetime import datetime, timezone
 
 import db, keepa_client, discord_client, profit_engine
 from scrapers import get_scraper
 
 log = logging.getLogger(__name__)
+
+# In-memory per-scan log buffer  {scan_id: deque of (iso_ts, message) tuples}
+_scan_logs: dict[int, deque] = {}
+_MAX_LOG_LINES = 500   # per scan
+_MAX_SCANS_KEPT = 20   # how many completed scans to keep logs for
+
+
+def get_scan_logs(scan_id: int) -> list[dict]:
+    """Return log lines for a scan as a list of {ts, msg} dicts."""
+    buf = _scan_logs.get(scan_id)
+    if not buf:
+        return []
+    return [{"ts": ts, "msg": msg} for ts, msg in buf]
+
+
+def _slog(scan_id: int, msg: str):
+    """Append a log line to the in-memory buffer for this scan."""
+    if scan_id not in _scan_logs:
+        _scan_logs[scan_id] = deque(maxlen=_MAX_LOG_LINES)
+    ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
+    _scan_logs[scan_id].append((ts, msg))
+    log.info("[scan#%d] %s", scan_id, msg)
+
+
+def _prune_old_logs():
+    """Keep only the most recent _MAX_SCANS_KEPT scan logs."""
+    if len(_scan_logs) > _MAX_SCANS_KEPT:
+        oldest = sorted(_scan_logs.keys())[:-_MAX_SCANS_KEPT]
+        for k in oldest:
+            del _scan_logs[k]
 
 # FBA fee fallback table when Keepa doesn't return one
 FBA_FALLBACK = {
@@ -37,23 +68,48 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
     Returns the scan ID.
     """
     scan_id = db.start_scan(site["id"], mode)
-    log.info("Scan #%d started — site=%s mode=%s", scan_id, site["name"], mode)
+
+    # ── Load settings from DB (fall back to defaults / env) ────────────────────────────────────────────────
+    settings = db.get_all_settings()
+
+    keepa_key = settings.get("keepa_api_key", "").strip()
+    if keepa_key:
+        keepa_client.configure(keepa_key)
+
+    webhook = settings.get("discord_webhook", "").strip()
+    if webhook:
+        discord_client.configure(webhook)
+
+    try:
+        min_roi    = float(settings.get("min_roi",    "0.15") or "0.15")
+        min_profit = float(settings.get("min_profit", "1.00") or "1.00")
+        max_bsr    = int(  settings.get("max_bsr",    "300000") or "300000")
+    except ValueError:
+        min_roi, min_profit, max_bsr = 0.15, 1.00, 300_000
+
+    _slog(scan_id, f"Scan started — site={site['name']} mode={mode}")
+    _slog(scan_id, f"Filters: min_roi={min_roi*100:.0f}% min_profit=£{min_profit:.2f} max_bsr={max_bsr:,}")
 
     try:
         config  = __import__("json").loads(site.get("config_json") or "{}")
         scraper = get_scraper(site["scraper_key"], config)
 
+        _slog(scan_id, "Fetching product list from site…")
         products = (
             scraper.fetch_all_products() if mode == "full"
             else scraper.fetch_new_arrivals()
         )
 
-        db.update_scan(scan_id, products_seen=len(products))
+        total = len(products)
+        db.update_scan(scan_id, products_seen=total)
+        _slog(scan_id, f"Found {total} products to process")
 
         new_count  = 0
         lead_count = 0
+        keepa_hits = 0
+        no_ean     = 0
 
-        for raw in products:
+        for idx, raw in enumerate(products, 1):
             # Persist product — detect if new
             product_id, is_new = db.upsert_product(
                 site_id=site["id"],
@@ -66,23 +122,42 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
             if is_new:
                 new_count += 1
 
+            # Progress log every 10 products
+            if idx % 10 == 0 or idx == total:
+                _slog(scan_id,
+                      f"[{idx}/{total}] processed — {new_count} new, "
+                      f"{keepa_hits} Keepa hits, {lead_count} leads so far")
+
             # Only run Keepa on products that have an EAN
             if not raw.ean or raw.price_ex <= 0:
+                no_ean += 1
                 continue
 
             kdata = keepa_client.lookup_by_ean(raw.ean)
             if not kdata:
+                _slog(scan_id, f"  ↓ {raw.title[:50] if raw.title else raw.ean} — no Keepa data")
+                time.sleep(1)   # Keepa rate limit even on miss
                 continue
 
+            keepa_hits += 1
             sell = kdata.get("amazon_price")
             bsr  = kdata.get("bsr")
             if not sell:
+                _slog(scan_id, f"  ↓ {kdata.get('asin','?')} — no Amazon price")
+                time.sleep(1)
                 continue
 
-            fba = _fba_fee(kdata.get("category", ""), kdata.get("fba_fee"))
+            fba  = _fba_fee(kdata.get("category", ""), kdata.get("fba_fee"))
             calc = profit_engine.calculate(raw.price_ex, sell, fba)
 
-            if not profit_engine.is_profitable(calc, bsr):
+            if not profit_engine.is_profitable(calc, bsr,
+                                               min_roi=min_roi,
+                                               min_profit=min_profit,
+                                               max_bsr=max_bsr):
+                _slog(scan_id,
+                      f"  ↓ {kdata.get('asin','?')} — not profitable "
+                      f"(roi={calc['roi']*100:.1f}% profit=£{calc['profit']:.2f} bsr={bsr})")
+                time.sleep(1)
                 continue
 
             # Save lead
@@ -104,6 +179,9 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
             }
             lead_id = db.insert_lead(product_id, scan_id, lead_data)
             lead_count += 1
+            _slog(scan_id,
+                  f"  ✅ LEAD: {kdata.get('asin','?')} "
+                  f"roi={calc['roi']*100:.1f}% profit=£{calc['profit']:.2f} bsr={bsr}")
 
             # Post to Discord
             product_row = {
@@ -126,10 +204,14 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
             leads_found=lead_count,
             finished_at=datetime.now(timezone.utc).isoformat()
         )
-        log.info("Scan #%d done — %d new products, %d leads", scan_id, new_count, lead_count)
+        _slog(scan_id,
+              f"✔ Scan complete — {total} products, {new_count} new, "
+              f"{keepa_hits} Keepa hits, {no_ean} no-EAN skipped, {lead_count} leads found")
+        _prune_old_logs()
 
     except Exception as exc:
         log.exception("Scan #%d failed: %s", scan_id, exc)
+        _slog(scan_id, f"❌ Scan failed: {exc}")
         db.update_scan(scan_id, status="error",
                        finished_at=datetime.now(timezone.utc).isoformat())
 
