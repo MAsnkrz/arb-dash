@@ -48,11 +48,17 @@ def calculate(cost_ex_vat: float, sell_price: float, fba_fee: float,
     }
 
 
-def is_profitable(result: dict, bsr: int | None) -> bool:
-    if result["roi"] < MIN_ROI:
+def is_profitable(result: dict, bsr: int | None,
+                  min_roi: float | None = None,
+                  min_profit: float | None = None,
+                  max_bsr: int | None = None) -> bool:
+    _min_roi    = min_roi    if min_roi    is not None else MIN_ROI
+    _min_profit = min_profit if min_profit is not None else MIN_PROFIT
+    _max_bsr    = max_bsr    if max_bsr    is not None else MAX_BSR
+    if result["roi"] < _min_roi:
         return False
-    if result["profit"] < MIN_PROFIT:
+    if result["profit"] < _min_profit:
         return False
-    if bsr is not None and bsr > MAX_BSR:
+    if bsr is not None and bsr > _max_bsr:
         return False
     return True
