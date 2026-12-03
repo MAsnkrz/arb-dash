@@ -68,7 +68,10 @@
   <span class="navbar-brand"><i class="bi bi-graph-up-arrow me-2"></i>Arb Dashboard</span>
   <div class="d-flex gap-2 align-items-center">
     <span class="text-muted" style="font-size:.75rem" id="last-refresh">Auto-refresh: 30s</span>
-    <a href="/leads" class="btn btn-outline-pink btn-sm"><i class="bi bi-trophy me-1"></i>All Leads</a>
+    <div class="d-flex gap-2">
+      <a href="/leads" class="btn btn-outline-pink btn-sm"><i class="bi bi-trophy me-1"></i>All Leads</a>
+      <a href="/settings" class="btn btn-sm" style="background:#222;color:var(--muted);border:1px solid var(--border)"><i class="bi bi-gear me-1"></i>Settings</a>
+    </div>
   </div>
 </nav>
 
@@ -78,7 +81,7 @@
   <div class="flash-{{ cat }}"><i class="bi bi-{{ 'check-circle' if cat=='success' else 'exclamation-triangle' }} me-1"></i>{{ msg }}</div>
   {% endfor %}
 
-  <!-- ── Stats row ── -->
+  <!-- ââ Stats row ââ -->
   <div class="row g-3 mb-3">
     {% set stat_items = [
       (stats.total_products, 'Products Tracked', 'bi-box-seam', '#60a5fa'),
@@ -99,7 +102,7 @@
 
   <div class="row g-3">
 
-    <!-- ── Sites panel ── -->
+    <!-- ââ Sites panel ââ -->
     <div class="col-12 col-lg-4">
       <div class="card h-100">
         <div class="card-header d-flex align-items-center justify-content-between px-3 py-2">
@@ -110,7 +113,7 @@
         </div>
         <div class="card-body p-2">
           {% if not sites %}
-          <div class="empty-state"><i class="bi bi-globe-americas"></i>No sites yet — add one above</div>
+          <div class="empty-state"><i class="bi bi-globe-americas"></i>No sites yet â add one above</div>
           {% endif %}
           {% for site in sites %}
           <div class="site-row">
@@ -119,7 +122,7 @@
                 {{ 'ON' if site.enabled else 'OFF' }}
               </span>
               {% if site.id in active_site_ids %}
-              <span class="badge badge-amber pulse">⚡ Scanning</span>
+              <span class="badge badge-amber pulse">â¡ Scanning</span>
               {% endif %}
             </div>
             <div class="site-name">
@@ -166,7 +169,7 @@
       </div>
     </div>
 
-    <!-- ── Recent scans ── -->
+    <!-- ââ Recent scans ââ -->
     <div class="col-12 col-lg-8">
       <div class="card">
         <div class="card-header px-3 py-2">
@@ -174,13 +177,13 @@
         </div>
         <div class="card-body p-0">
           {% if not scans %}
-          <div class="empty-state"><i class="bi bi-search"></i>No scans yet — press New or Full scan</div>
+          <div class="empty-state"><i class="bi bi-search"></i>No scans yet â press New or Full scan</div>
           {% else %}
           <div class="table-responsive">
             <table class="table table-sm table-striped mb-0">
               <thead><tr>
                 <th>#</th><th>Site</th><th>Mode</th><th>Status</th>
-                <th>Products</th><th>New</th><th>Leads</th><th>Started</th><th>Duration</th>
+                <th>Products</th><th>New</th><th>Leads</th><th>Started</th><th>Duration</th><th></th>
               </tr></thead>
               <tbody>
               {% for sc in scans %}
@@ -197,16 +200,16 @@
                     <span class="scan-status-error"><i class="bi bi-x-circle-fill"></i> Error</span>
                   {% endif %}
                 </td>
-                <td>{{ sc.products_seen or '—' }}</td>
+                <td>{{ sc.products_seen or 'â' }}</td>
                 <td>
                   {% if sc.new_products %}
                   <span class="badge badge-green">+{{ sc.new_products }}</span>
-                  {% else %}—{% endif %}
+                  {% else %}{% endif %}
                 </td>
                 <td>
                   {% if sc.leads_found %}
                   <span class="badge badge-pink">{{ sc.leads_found }}</span>
-                  {% else %}—{% endif %}
+                  {% else %}{% endif %}
                 </td>
                 <td style="color:var(--muted)">{{ sc.started_at[:16].replace('T',' ') }}</td>
                 <td style="color:var(--muted)">
@@ -214,8 +217,15 @@
                     {% set dur = (sc.finished_at[:19] | string) %}
                     {{ dur[-5:] }}
                   {% elif sc.status == 'running' %}
-                    <span class="pulse">…</span>
-                  {% else %}—{% endif %}
+                    <span class="pulse">â¦</span>
+                  {% else %}{{% endif %}
+                </td>
+                <td>
+                  <button class="btn btn-sm"
+                          style="background:#1e1b4b;color:#a5b4fc;padding:2px 8px;font-size:.7rem"
+                          onclick="openLogs({{ sc.id }}, '{{ sc.site_name }}', '{{ sc.status }}')">
+                    <i class="bi bi-terminal"></i> Logs
+                  </button>
                 </td>
               </tr>
               {% endfor %}
@@ -229,7 +239,7 @@
 
   </div><!-- /row -->
 
-  <!-- ── Latest leads ── -->
+  <!-- ââ Latest leads ââ -->
   <div class="card mt-3">
     <div class="card-header px-3 py-2 d-flex align-items-center justify-content-between">
       <span><i class="bi bi-trophy-fill me-2" style="color:#f59e0b"></i>Latest Leads</span>
@@ -237,7 +247,7 @@
     </div>
     <div class="card-body p-0">
       {% if not leads %}
-      <div class="empty-state"><i class="bi bi-trophy"></i>No leads yet — run a scan to find profitable products</div>
+      <div class="empty-state"><i class="bi bi-trophy"></i>No leads yet â run a scan to find profitable products</div>
       {% else %}
       <div class="table-responsive">
         <table class="table table-sm table-striped mb-0">
@@ -250,23 +260,23 @@
           {% for l in leads[:20] %}
           <tr>
             <td style="max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
-              {{ l.title or '—' }}
+              {{ l.title or 'â' }}
             </td>
             <td><span class="badge badge-amber">{{ l.site_name }}</span></td>
             <td>
               {% if l.asin %}
               <a href="https://www.amazon.co.uk/dp/{{ l.asin }}" target="_blank">{{ l.asin }}</a>
-              {% else %}—{% endif %}
+              {% else %}{% endif %}
             </td>
-            <td>£{{ '%.2f' | format(l.cost_ex or 0) }}</td>
-            <td>£{{ '%.2f' | format(l.amazon_price or 0) }}</td>
-            <td style="color:var(--green);font-weight:600">£{{ '%.2f' | format(l.profit or 0) }}</td>
+            <td>Â£{{ '%.2f' | format(l.cost_ex or 0) }}</td>
+            <td>Â£{{ '%.2f' | format(l.amazon_price or 0) }}</td>
+            <td style="color:var(--green);font-weight:600">Â£{{ '%.2f' | format(l.profit or 0) }}</td>
             <td class="{{ 'roi-high' if l.roi >= 0.30 else 'roi-mid' if l.roi >= 0.15 else 'roi-low' }}">
               {{ '%.1f' | format((l.roi or 0) * 100) }}%
             </td>
-            <td>{{ '%d' | format(l.bsr) if l.bsr else '—' }}</td>
-            <td>{{ '%d' | format(l.monthly_sales) if l.monthly_sales else '—' }}</td>
-            <td>{{ l.sellers or '—' }}</td>
+            <td>{{ '%d' | format(l.bsr) if l.bsr else 'â' }}</td>
+            <td>{{ '%d' | format(l.monthly_sales) if l.monthly_sales else 'â' }}</td>
+            <td>{{ l.sellers or 'â' }}</td>
             <td>
               <div class="d-flex gap-1">
                 {% if l.cc_url %}
@@ -280,7 +290,7 @@
                 {% if l.ean %}
                 <a href="https://sas.selleramp.com/sas/lookup/?search_term={{ l.ean }}&sas_cost_price={{ '%.2f' | format(l.cost_inc or 0) }}"
                    target="_blank" class="btn btn-sm"
-                   style="background:#14532d;color:#4ade80;padding:2px 6px;font-size:.7rem">SAS</a>
+                   style="background:#14532d;color:#4ade80;padding:2x 6px;font-size:.7rem">SAS</a>
                 {% endif %}
               </div>
             </td>
@@ -295,7 +305,7 @@
 
 </div><!-- /container -->
 
-<!-- ── Add Site Modal ── -->
+<!-- ââ Add Site Modal ââ -->
 <div class="modal fade" id="addSiteModal" tabindex="-1">
   <div class="modal-dialog">
     <div class="modal-content">
@@ -338,8 +348,107 @@
   </div>
 </div>
 
+<!-- ââ Scan Logs Modal ââ -->
+<div class="modal fade" id="logsModal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="logsModalTitle">
+          <i class="bi bi-terminal me-2" style="color:var(--pink)"></i>Scan Logs
+        </h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body p-0">
+        <div id="logsContainer" style="
+          background:#0a0a10;
+          font-family:monospace;
+          font-size:.78rem;
+          padding:1rem;
+          min-height:300px;
+          max-height:60vh;
+          overflow-y:auto;
+          color:#c9d1d9;
+        ">
+          <span style="color:var(--muted)">Loading logsâ¦</span>
+        </div>
+      </div>
+      <div class="modal-footer" style="font-size:.75rem;color:var(--muted)">
+        <span id="logsStatus"></span>
+        <button type="button" class="btn btn-secondary btn-sm ms-auto" data-bs-dismiss="modal">Close</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 <script>
+// ââ Scan log viewer ââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+let _logsPollTimer = null;
+let _currentScanId = null;
+
+function openLogs(scanId, siteName, status) {
+  _currentScanId = scanId;
+  document.getElementById('logsModalTitle').innerHTML =
+    `<i class="bi bi-terminal me-2" style="color:var(--pink)"></i>Logs â Scan #${scanId} Â· ${siteName}`;
+  document.getElementById('logsContainer').innerHTML =
+    '<span style="color:var(--muted)">Loadingâ¦</span>';
+  document.getElementById('logsStatus').textContent = '';
+
+  const modal = new bootstrap.Modal(document.getElementById('logsModal'));
+  modal.show();
+
+  fetchLogs(scanId);
+
+  // Poll if running
+  if (status === 'running') {
+    _logsPollTimer = setInterval(() => fetchLogs(scanId), 2000);
+  }
+
+  document.getElementById('logsModal').addEventListener('hidden.bs.modal', () => {
+    if (_logsPollTimer) { clearInterval(_logsPollTimer); _logsPollTimer = null; }
+  }, { once: true });
+}
+
+function fetchLogs(scanId) {
+  fetch(`/api/scan/${scanId}/logs`)
+    .then(r => r.json())
+    .then(data => {
+      const el = document.getElementById('logsContainer');
+      if (!data.logs || data.logs.length === 0) {
+        el.innerHTML = '<span style="color:var(--muted)">No log lines yet â scan may have started before this version was deployed.</span>';
+        return;
+      }
+      const lines = data.logs.map(l => {
+        let color = '#c9d1d9';
+        if (l.msg.includes('â') || l.msg.includes('LEAD') || l.msg.includes('â')) color = '#22c55e';
+        else if (l.msg.includes('â') || l.msg.includes('failed')) color = '#ef4444';
+        else if (l.msg.includes('not profitable')) color = '#888';
+        else if (l.msg.startsWith('  â³')) color = '#6b7280';
+        return `<div><span style="color:#555;user-select:none">${l.ts} </span><span style="color:${color}">${escHtml(l.msg)}</span></div>`;
+      }).join('');
+      el.innerHTML = lines;
+      el.scrollTop = el.scrollHeight;
+
+      const statusEl = document.getElementById('logsStatus');
+      if (data.status === 'running') {
+        statusEl.innerHTML = '<span style="color:var(--amber)" class="pulse">â¡ Runningâ¦</span>';
+      } else if (data.status === 'done') {
+        statusEl.textContent = 'â Completed';
+        statusEl.style.color = 'var(--green)';
+        if (_logsPollTimer) { clearInterval(_logsPollTimer); _logsPollTimer = null; }
+      } else if (data.status === 'error') {
+        statusEl.textContent = 'â Error';
+        statusEl.style.color = 'var(--red)';
+        if (_logsPollTimer) { clearInterval(_logsPollTimer); _logsPollTimer = null; }
+      }
+    })
+    .catch(() => {});
+}
+
+function escHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
 // Auto-refresh every 30s if a scan is running
 (function() {
   const hasRunning = document.querySelector('.pulse') !== null;
@@ -348,7 +457,7 @@
   if (hasRunning) {
     const iv = setInterval(() => {
       countdown--;
-      if (lbl) lbl.textContent = `Refreshing in ${countdown}s…`;
+      if (lbl) lbl.textContent = `Refreshing in ${countdown}sâ¦`;
       if (countdown <= 0) { clearInterval(iv); location.reload(); }
     }, 1000);
   } else {
