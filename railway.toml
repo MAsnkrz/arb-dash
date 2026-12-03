@@ -2,6 +2,4 @@
 builder = "NIXPACKS"
 
 [deploy]
-startCommand = "gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 300"
-healthcheckPath = "/"
 restartPolicyType = "ON_FAILURE"
