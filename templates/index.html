@@ -389,7 +389,7 @@ let _currentScanId = null;
 function openLogs(scanId, siteName, status) {
   _currentScanId = scanId;
   document.getElementById('logsModalTitle').innerHTML =
-    `<i class="bi bi-terminal me-2" style="color:var(--pink)"></i>Logs -- Scan #${scanId} Â· ${siteName}`;
+    `<i class="bi bi-terminal me-2" style="color:var(--pink)"></i>Logs -- Scan #${scanId} · ${siteName}`;
   document.getElementById('logsContainer').innerHTML =
     '<span style="color:var(--muted)">Loading...</span>';
   document.getElementById('logsStatus').textContent = '';
