@@ -19,15 +19,38 @@ def configure(api_key: str):
         KEEPA_KEY = api_key
 
 
-def _request(endpoint: str, params: dict) -> dict | None:
+TOKENS_LEFT = None   # last known Keepa token balance (for logs)
+
+
+def _request(endpoint: str, params: dict, max_waits: int = 6) -> dict | None:
+    """GET a Keepa endpoint. If Keepa says we're out of tokens (HTTP 429),
+    wait for the refill and retry instead of treating it as 'no data'."""
+    global TOKENS_LEFT
     params["key"] = KEEPA_KEY
-    try:
-        r = requests.get(f"{KEEPA_BASE}/{endpoint}", params=params, timeout=20)
-        r.raise_for_status()
-        return r.json()
-    except Exception as exc:
-        log.error("Keepa %s error: %s", endpoint, exc)
-        return None
+    for attempt in range(max_waits + 1):
+        try:
+            r = requests.get(f"{KEEPA_BASE}/{endpoint}", params=params, timeout=30)
+        except Exception as exc:
+            log.error("Keepa %s error: %s", endpoint, exc)
+            time.sleep(5)
+            continue
+        try:
+            body = r.json()
+        except ValueError:
+            body = {}
+        if isinstance(body, dict) and "tokensLeft" in body:
+            TOKENS_LEFT = body.get("tokensLeft")
+        if r.status_code == 429:
+            wait = max(int(body.get("refillIn", 0) or 0) / 1000, 5) + 2
+            log.warning("Keepa out of tokens (left=%s) — waiting %.0fs for refill", TOKENS_LEFT, wait)
+            time.sleep(min(wait, 120))
+            continue
+        if not r.ok:
+            log.error("Keepa %s HTTP %s: %s", endpoint, r.status_code, str(body)[:200])
+            return None
+        return body
+    log.error("Keepa %s: still out of tokens after %d waits", endpoint, max_waits)
+    return None
 
 
 def lookup_by_ean(ean: str) -> dict | None:
@@ -41,17 +64,28 @@ def lookup_by_ean(ean: str) -> dict | None:
     if not ean:
         return None
 
+    # stats=90 gives current lowest FBA / Buy Box / New prices and the seller
+    # count at no extra cost, so we don't request the offer list (which costs
+    # ~6 tokens per 10 offers). Product lookup = ~1 token.
     data = _request("product", {
         "domain": DOMAIN,
         "code": ean,
         "stats": 90,
-        "offers": 20,
-        "rating": 0,
+        "buybox": 1,   # +2 tokens: current Buy Box price (offer list not needed)
     })
     if not data or not data.get("products"):
         return None
 
-    prod = data["products"][0]
+    # One EAN can match several listings (often a dead duplicate first).
+    # Parse them all and keep the one that has a price and the best rank.
+    results = [r for r in (_parse_product(p) for p in data["products"]) if r]
+    if not results:
+        return None
+    results.sort(key=lambda r: (r["bsr"] is None, r["bsr"] or 0, -(r["monthly_sales"] or 0)))
+    return results[0]
+
+
+def _parse_product(prod: dict) -> dict | None:
 
     # Current NEW price (index 1 in Keepa's csv array)
     def keepa_price(csv_arr, idx=1):
@@ -77,6 +111,9 @@ def lookup_by_ean(ean: str) -> dict | None:
     # Keepa price types: 0 Amazon, 1 lowest New, 10 lowest New FBA, 18 Buy Box
     fba_price    = current_price(10)
     buybox_price = current_price(18)
+    if not buybox_price:
+        bb = stats.get("buyBoxPrice", -1) or -1
+        buybox_price = round(bb / 100, 2) if bb > 0 else None
     new_price    = current_price(1) or keepa_price(csv, 1)
     amz_price    = current_price(0) or keepa_price(csv, 0)
 
@@ -108,7 +145,9 @@ def lookup_by_ean(ean: str) -> dict | None:
     monthly = prod.get("monthlySold") or 0
 
     # Number of NEW sellers
-    num_sellers = prod.get("stats", {}).get("offerCountNew", 0) or 0
+    # Number of NEW offers: current value of Keepa's COUNT_NEW series (type 11)
+    count_new = current[11] if len(current) > 11 else -1
+    num_sellers = count_new if count_new and count_new > 0 else (stats.get("offerCountNew") or 0)
 
     # Category
     category_tree = prod.get("categoryTree", [])
