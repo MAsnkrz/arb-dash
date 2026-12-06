@@ -60,6 +60,16 @@
   .scan-status-error   { color: var(--red); }
   .empty-state { text-align: center; padding: 2.5rem 1rem; color: var(--muted); }
   .empty-state i { font-size: 2.5rem; display: block; margin-bottom: .5rem; }
+
+  /* Dark theme: Bootstrap's default text colours are near-black — override them */
+  :root, body { --bs-body-color: #e8e8f0; --bs-emphasis-color: #ffffff; --bs-heading-color: #e8e8f0;
+                --bs-secondary-color: #a1a1aa; --bs-tertiary-color: #8b8b95; }
+  body, .card, .card-header, .card-body, .modal-content, .modal-title, .form-check-label,
+  label, h1, h2, h3, h4, h5, h6, .site-name, .dropdown-menu, .list-group-item { color: #e8e8f0; }
+  .text-muted, .form-text { color: #a1a1aa !important; }
+  .table { --bs-table-color: #e8e8f0; --bs-table-striped-color: #e8e8f0; --bs-table-hover-color: #ffffff;
+           --bs-table-active-color: #ffffff; }
+  .btn-close { filter: invert(1); }
 </style>
 </head>
 <body>
