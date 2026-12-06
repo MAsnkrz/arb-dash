@@ -156,34 +156,43 @@ def _fetch_ean_from_page(url: str) -> str:
 class CentralCosmeticsScraper(BaseScraper):
 
     def fetch_new_arrivals(self) -> list[RawProduct]:
+        """Walk /new-arrivals/?product-page=N until a page has no new products.
+
+        The site uses the Woodmart theme: each product is a div.wd-product with
+        the link in .wd-entity-title (older WooCommerce markup kept as fallback).
+        EAN and ex-VAT price come from the product page itself.
+        """
         products: list[RawProduct] = []
-        page = 1
-        while True:
+        seen: set[str] = set()
+        for page in range(1, 61):
             url = f"{BASE}/new-arrivals/" if page == 1 else f"{BASE}/new-arrivals/?product-page={page}"
             r = _get(url)
             if not r:
                 break
             soup = BeautifulSoup(r.text, "html.parser")
-            cards = soup.select("ul.products li.product a.woocommerce-LoopProduct-link")
-            if not cards:
+            links = soup.select(
+                "div.wd-product .wd-entity-title a, "
+                "div.wd-product a.product-image-link, "
+                "ul.products li.product a.woocommerce-LoopProduct-link"
+            )
+            page_urls = []
+            for a in links:
+                href = (a.get("href") or "").split("#")[0]
+                if "/product/" in href and href not in seen:
+                    seen.add(href)
+                    page_urls.append((href, a.get_text(" ", strip=True)))
+            if not page_urls:
                 break
 
-            for a in cards:
-                ext, purl, title, price_ex = _parse_product_card(a)
-                if not purl:
-                    continue
+            for purl, card_title in page_urls:
                 page_r = _get(purl)
                 info = _parse_product_page(page_r.text) if page_r else {}
                 time.sleep(0.3)
                 products.append(RawProduct(
-                    external_id=ext, url=purl, title=info.get("title") or title,
-                    ean=info.get("ean", ""), price_ex=info.get("price_ex") or price_ex
+                    external_id=_slug_to_id(purl), url=purl,
+                    title=info.get("title") or card_title,
+                    ean=info.get("ean", ""), price_ex=info.get("price_ex") or 0.0,
                 ))
-
-            # Check if there's a next page
-            if not soup.select_one("a.next.page-numbers"):
-                break
-            page += 1
             time.sleep(0.5)
 
         log.info("CC new-arrivals: %d products", len(products))
