@@ -78,7 +78,15 @@ def lookup_by_ean(ean: str) -> dict | None:
 
     # One EAN can match several listings (often a dead duplicate first).
     # Parse them all and keep the one that has a price and the best rank.
-    results = [r for r in (_parse_product(p) for p in data["products"]) if r]
+    results = []
+    for p in data["products"] or []:
+        try:
+            r = _parse_product(p or {})
+        except Exception as exc:   # one odd listing must never kill the scan
+            log.warning("Keepa parse error for %s: %s", (p or {}).get("asin"), exc)
+            continue
+        if r:
+            results.append(r)
     if not results:
         return None
     results.sort(key=lambda r: (r["bsr"] is None, r["bsr"] or 0, -(r["monthly_sales"] or 0)))
@@ -99,7 +107,7 @@ def _parse_product(prod: dict) -> dict | None:
         val = arr[-1] if arr else -1
         return round(val / 100, 2) if val > 0 else None
 
-    csv   = prod.get("csv", [])
+    csv   = prod.get("csv") or []
     stats = prod.get("stats", {}) or {}
     current = stats.get("current") or []
 
@@ -125,7 +133,7 @@ def _parse_product(prod: dict) -> dict | None:
     else:
         return None
 
-    bsr_arr = prod.get("salesRanks", {})
+    bsr_arr = prod.get("salesRanks") or {}
 
     # BSR — take the minimum (most specific category rank)
     bsr = None
@@ -150,19 +158,19 @@ def _parse_product(prod: dict) -> dict | None:
     num_sellers = count_new if count_new and count_new > 0 else (stats.get("offerCountNew") or 0)
 
     # Category
-    category_tree = prod.get("categoryTree", [])
+    category_tree = prod.get("categoryTree") or []
     category = category_tree[-1].get("name", "") if category_tree else ""
 
     # FBA fee estimate (Keepa sometimes provides it)
     fba_fee = None
-    fee_data = prod.get("fbaFees", {})
+    fee_data = prod.get("fbaFees") or {}
     if fee_data:
         pick_fee = fee_data.get("pickAndPackFee", 0) or 0
         fba_fee  = round(pick_fee / 100, 2) if pick_fee > 0 else None
 
     return {
         "asin":          prod.get("asin"),
-        "title":         prod.get("title", ""),
+        "title":         prod.get("title") or "",
         "amazon_price":  sell,
         "bsr":           bsr,
         "monthly_sales": monthly,

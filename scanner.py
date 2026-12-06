@@ -142,7 +142,11 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
                 no_ean += 1
                 continue
 
-            kdata = keepa_client.lookup_by_ean(raw.ean)
+            try:
+                kdata = keepa_client.lookup_by_ean(raw.ean)
+            except Exception as exc:
+                log.exception("Keepa lookup crashed for %s", raw.ean)
+                kdata = None
             if not kdata:
                 _slog(scan_id, f"  ↓ {raw.title[:50] if raw.title else raw.ean} — no Keepa data")
                 time.sleep(1)   # Keepa rate limit even on miss
