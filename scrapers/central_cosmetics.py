@@ -193,6 +193,7 @@ class CentralCosmeticsScraper(BaseScraper):
                     title=info.get("title") or card_title,
                     ean=info.get("ean", ""), price_ex=info.get("price_ex") or 0.0,
                 ))
+                self._report(len(products))
             time.sleep(0.5)
 
         log.info("CC new-arrivals: %d products", len(products))
@@ -231,6 +232,7 @@ class CentralCosmeticsScraper(BaseScraper):
                 external_id=ext, url=purl, title=title,
                 ean=ean, price_ex=price_ex
             ))
+            self._report(len(products))
 
             # Throttle: 2 req/s
             if i % 50 == 49:

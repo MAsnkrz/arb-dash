@@ -18,6 +18,14 @@ class BaseScraper(ABC):
 
     def __init__(self, config: dict):
         self.config = config
+        self.progress = None   # optional callback(count_found_so_far)
+
+    def _report(self, count: int):
+        if self.progress:
+            try:
+                self.progress(count)
+            except Exception:
+                pass
 
     @abstractmethod
     def fetch_new_arrivals(self) -> list[RawProduct]:
