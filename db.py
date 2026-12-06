@@ -90,6 +90,14 @@ def init_db():
                          ("phase",            "TEXT NOT NULL DEFAULT ''")):
             if col not in existing:
                 conn.execute(f"ALTER TABLE scans ADD COLUMN {col} {ddl}")
+        # Remember when each product was last checked on Keepa, and at what price,
+        # so later scans can skip unchanged products.
+        pcols = {r[1] for r in conn.execute("PRAGMA table_info(products)")}
+        if "keepa_checked_at" not in pcols:
+            conn.execute("ALTER TABLE products ADD COLUMN keepa_checked_at TEXT")
+            conn.execute("ALTER TABLE products ADD COLUMN keepa_price_ex REAL")
+            # Everything already in the DB was checked by the scan that added it
+            conn.execute("UPDATE products SET keepa_checked_at=last_seen, keepa_price_ex=price_ex")
 
 
 # ── Sites ──────────────────────────────────────────────────────────────────────────────
@@ -143,6 +151,22 @@ def upsert_product(site_id, external_id, url, title=None, ean=None, price_ex=Non
                 VALUES (?,?,?,?,?,?,?,?)
             """, (site_id, external_id, url, title, ean, price_ex, now, now))
             return cur.lastrowid, True
+
+
+def get_product_check(site_id, external_id):
+    """(keepa_checked_at, keepa_price_ex) for a known product, or (None, None)."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT keepa_checked_at, keepa_price_ex FROM products WHERE site_id=? AND external_id=?",
+            (site_id, external_id)).fetchone()
+    return (row["keepa_checked_at"], row["keepa_price_ex"]) if row else (None, None)
+
+
+def mark_keepa_checked(product_id, price_ex):
+    now = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn:
+        conn.execute("UPDATE products SET keepa_checked_at=?, keepa_price_ex=? WHERE id=?",
+                     (now, price_ex, product_id))
 
 
 def get_products(site_id=None, limit=200):

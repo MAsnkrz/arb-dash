@@ -7,6 +7,8 @@ from collections import deque
 from datetime import datetime, timezone
 
 import db, keepa_client, discord_client, profit_engine
+
+RECHECK_DAYS = 7   # re-check unchanged products on Keepa after this many days
 from scrapers import get_scraper
 
 log = logging.getLogger(__name__)
@@ -112,9 +114,11 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
         lead_count = 0
         keepa_hits = 0
         no_ean     = 0
+        skipped_known = 0
 
         for idx, raw in enumerate(products, 1):
             # Persist product — detect if new
+            checked_at, checked_price = db.get_product_check(site["id"], raw.external_id)
             product_id, is_new = db.upsert_product(
                 site_id=site["id"],
                 external_id=raw.external_id,
@@ -142,6 +146,25 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
                 no_ean += 1
                 continue
 
+            # Skip products already checked unless their price dropped
+            # (or the last check is older than RECHECK_DAYS — Amazon prices move too)
+            if checked_at and checked_price is not None:
+                dropped = raw.price_ex < checked_price - 0.005
+                try:
+                    ts = datetime.fromisoformat(checked_at)
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=timezone.utc)
+                    age_days = (datetime.now(timezone.utc) - ts).days
+                except Exception:
+                    age_days = RECHECK_DAYS
+                if not dropped and age_days < RECHECK_DAYS:
+                    skipped_known += 1
+                    continue
+                if dropped:
+                    _slog(scan_id, f"  📉 {raw.title[:40] if raw.title else raw.ean} — price dropped "
+                                   f"£{checked_price:.2f} → £{raw.price_ex:.2f}, re-checking")
+
+            db.mark_keepa_checked(product_id, raw.price_ex)
             try:
                 kdata = keepa_client.lookup_by_ean(raw.ean)
             except Exception as exc:
@@ -221,7 +244,8 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
         )
         _slog(scan_id,
               f"✔ Scan complete — {total} products, {new_count} new, "
-              f"{keepa_hits} Keepa hits, {no_ean} no-EAN skipped, {lead_count} leads found")
+              f"{keepa_hits} Keepa hits, {no_ean} no-EAN skipped, "
+              f"{skipped_known} unchanged skipped, {lead_count} leads found")
         _prune_old_logs()
 
     except Exception as exc:
