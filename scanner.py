@@ -90,13 +90,22 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
         scraper = get_scraper(site["scraper_key"], config)
 
         _slog(scan_id, "Fetching product list from site…")
+        db.update_scan(scan_id, phase="collecting")
+
+        def _collected(n):
+            if n % 5 == 0:
+                db.update_scan(scan_id, products_seen=n)
+            if n % 50 == 0:
+                _slog(scan_id, f"  …{n} products collected so far")
+        scraper.progress = _collected
+
         products = (
             scraper.fetch_all_products() if mode == "full"
             else scraper.fetch_new_arrivals()
         )
 
         total = len(products)
-        db.update_scan(scan_id, products_seen=total)
+        db.update_scan(scan_id, products_seen=total, products_checked=0, phase="checking")
         _slog(scan_id, f"Found {total} products to process")
 
         new_count  = 0
@@ -116,6 +125,11 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
             )
             if is_new:
                 new_count += 1
+
+            # Live counter for the dashboard (cheap SQLite update)
+            if idx % 3 == 0 or idx == total:
+                db.update_scan(scan_id, products_checked=idx, keepa_hits=keepa_hits,
+                               leads_found=lead_count, new_products=new_count)
 
             # Progress log every 10 products
             if idx % 10 == 0 or idx == total:
@@ -194,6 +208,9 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
 
         db.update_scan(scan_id,
             status="done",
+            phase="done",
+            products_checked=total,
+            keepa_hits=keepa_hits,
             new_products=new_count,
             leads_found=lead_count,
             finished_at=datetime.now(timezone.utc).isoformat()

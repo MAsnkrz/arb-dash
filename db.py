@@ -83,6 +83,13 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_leads_scan ON leads(scan_id);
         CREATE INDEX IF NOT EXISTS idx_leads_roi ON leads(roi DESC);
         """)
+        # Live progress columns (added Dec 2026) — safe to run on an existing DB
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(scans)")}
+        for col, ddl in (("products_checked", "INTEGER NOT NULL DEFAULT 0"),
+                         ("keepa_hits",       "INTEGER NOT NULL DEFAULT 0"),
+                         ("phase",            "TEXT NOT NULL DEFAULT ''")):
+            if col not in existing:
+                conn.execute(f"ALTER TABLE scans ADD COLUMN {col} {ddl}")
 
 
 # ── Sites ──────────────────────────────────────────────────────────────────────────────
@@ -164,7 +171,8 @@ def start_scan(site_id, mode="new_arrivals"):
 
 
 def update_scan(scan_id, **kwargs):
-    allowed = {"status", "products_seen", "new_products", "leads_found", "finished_at"}
+    allowed = {"status", "products_seen", "new_products", "leads_found", "finished_at",
+               "products_checked", "keepa_hits", "phase"}
     sets = ", ".join(f"{k}=?" for k in kwargs if k in allowed)
     vals = [v for k, v in kwargs.items() if k in allowed]
     if not sets:
