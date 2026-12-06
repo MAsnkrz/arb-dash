@@ -138,7 +138,7 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
             sell = kdata.get("amazon_price")
             bsr  = kdata.get("bsr")
             if not sell:
-                _slog(scan_id, f"  ↓ {kdata.get('asin','?')} — no Amazon price")
+                _slog(scan_id, f"  ↓ {kdata.get('asin','?')} — no FBA / Buy Box / New price on Amazon")
                 time.sleep(1)
                 continue
 
@@ -167,11 +167,14 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
                 "monthly_sales": kdata.get("monthly_sales"),
                 "sellers":       kdata.get("sellers"),
                 "category":      kdata.get("category"),
+                "sell_source":   kdata.get("sell_source", ""),
+                "fba_price":     kdata.get("fba_price"),
+                "buybox_price":  kdata.get("buybox_price"),
             }
             lead_id = db.insert_lead(product_id, scan_id, lead_data)
             lead_count += 1
             _slog(scan_id,
-                  f"  ✅ LEAD: {kdata.get('asin','?')} "
+                  f"  ✅ LEAD: {kdata.get('asin','?')} sell=£{sell:.2f} ({kdata.get('sell_source','')}) "
                   f"roi={calc['roi']*100:.1f}% profit=£{calc['profit']:.2f} bsr={bsr}")
 
             # Post to Discord

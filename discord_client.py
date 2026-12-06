@@ -37,7 +37,7 @@ def post_lead(lead: dict, product: dict) -> bool:
 
     roi   = float(lead.get("roi", 0))
     pft   = float(lead.get("profit", 0))
-    flag  = "U0001f525" if roi >= 0.30 else "✅"
+    flag  = "🔥" if roi >= 0.30 else "✅"
     name  = (product.get("title") or "Unknown Product")[:90]
     ean   = product.get("ean", "")
     site  = product.get("site_name", "")
@@ -53,24 +53,23 @@ def post_lead(lead: dict, product: dict) -> bool:
     now = datetime.now(timezone.utc).strftime("%d %b %Y %H:%M UTC")
 
     fields = [
-        {"name": "U0001f4b7 Cost (ex VAT)", "value": _fp(lead.get("cost_ex")),  "inline": True},
-        {"name": "U0001f4b0 New Price",      "value": _fp(lead.get("cost_ex")),  "inline": True},
-        {"name": "U0001f4b7 Cost (inc VAT)", "value": _fp(cost_inc),             "inline": True},
-        {"name": "U0001f6f7️ Amazon Price",  "value": _fp(sell),                "inline": True},
-        {"name": "U0001f4c8 ROI",            "value": f"{roi*100:.1f}%",          "inline": True},
-        {"name": "U0001f4b0 Profit",         "value": _fp(pft),                  "inline": True},
-        {"name": "U0001f4a6 BSR",            "value": f"{bsr:,}" if bsr else "—", "inline": True},
-        {"name": "U0001f514 Est. Sales/mo",  "value": f"{monthly:,}" if monthly else "—", "inline": True},
-        {"name": "U0001f465 Sellers",        "value": str(sellers),              "inline": True},
-        {"name": "U0001f4b8 FBA + Ref Fee",  "value": f"{_fp(fba_fee)} + {ref_pct}%", "inline": True},
-        {"name": "U0001f4ca Stock",          "value": "✅ In Stock",          "inline": True},
-        {"name": "U0001f4a2 EAN (copy)",     "value": f"`{ean}`" if ean else "—", "inline": True},
+        {"name": "💷 Cost (ex VAT)", "value": _fp(lead.get("cost_ex")),  "inline": True},
+        {"name": "💷 Cost (inc VAT)", "value": _fp(cost_inc),             "inline": True},
+        {"name": f"🛒 Sell Price ({lead.get('sell_source') or 'Amazon'})", "value": _fp(sell), "inline": True},
+        {"name": "📈 ROI",            "value": f"{roi*100:.1f}%",          "inline": True},
+        {"name": "💰 Profit",         "value": _fp(pft),                  "inline": True},
+        {"name": "💦 BSR",            "value": f"{bsr:,}" if bsr else "—", "inline": True},
+        {"name": "🔔 Est. Sales/mo",  "value": f"{monthly:,}" if monthly else "—", "inline": True},
+        {"name": "👥 Sellers",        "value": str(sellers),              "inline": True},
+        {"name": "💸 FBA + Ref Fee",  "value": f"{_fp(fba_fee)} + {ref_pct}%", "inline": True},
+        {"name": "📊 Stock",          "value": "✅ In Stock",          "inline": True},
+        {"name": "💢 EAN (copy)",     "value": f"`{ean}`" if ean else "—", "inline": True},
     ]
 
     if ean:
-        fields.append({"name": "U0001f4cd SAS",     "value": f"[Search EAN]({_sas(ean, cost_inc)})", "inline": True})
+        fields.append({"name": "📍 SAS",     "value": f"[Search EAN]({_sas(ean, cost_inc)})", "inline": True})
     if asin:
-        fields.append({"name": "U0001f4fb Amazon",  "value": f"[View product](https://www.amazon.co.uk/dp/{asin})", "inline": True})
+        fields.append({"name": "📻 Amazon",  "value": f"[View product](https://www.amazon.co.uk/dp/{asin})", "inline": True})
 
     embed = {
         "title":  f"{flag} {name}",

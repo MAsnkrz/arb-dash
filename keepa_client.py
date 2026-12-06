@@ -65,15 +65,29 @@ def lookup_by_ean(ean: str) -> dict | None:
         val = arr[-1] if arr else -1
         return round(val / 100, 2) if val > 0 else None
 
-    csv       = prod.get("csv", [])
-    new_price = keepa_price(csv, 1)   # NEW offers
-    amz_price = keepa_price(csv, 0)   # Amazon price
+    csv   = prod.get("csv", [])
+    stats = prod.get("stats", {}) or {}
+    current = stats.get("current") or []
 
-    sell = new_price or amz_price
-    if sell is None:
+    def current_price(idx):
+        """Current price for a Keepa price type from stats.current (pence -> £)."""
+        val = current[idx] if len(current) > idx else -1
+        return round(val / 100, 2) if val and val > 0 else None
+
+    # Keepa price types: 0 Amazon, 1 lowest New, 10 lowest New FBA, 18 Buy Box
+    fba_price    = current_price(10)
+    buybox_price = current_price(18)
+    new_price    = current_price(1) or keepa_price(csv, 1)
+    amz_price    = current_price(0) or keepa_price(csv, 0)
+
+    # Profit is worked out on the lowest FBA offer; fall back if nobody sells FBA
+    for sell, sell_source in ((fba_price, "Lowest FBA"), (buybox_price, "Buy Box"),
+                              (new_price, "Lowest New"), (amz_price, "Amazon")):
+        if sell:
+            break
+    else:
         return None
 
-    stats = prod.get("stats", {})
     bsr_arr = prod.get("salesRanks", {})
 
     # BSR — take the minimum (most specific category rank)
@@ -117,5 +131,8 @@ def lookup_by_ean(ean: str) -> dict | None:
         "category":      category,
         "fba_fee":       fba_fee,   # None if Keepa didn't return it
         "amazon_selling": amz_price is not None,
+        "sell_source":   sell_source,
+        "fba_price":     fba_price,
+        "buybox_price":  buybox_price,
         "category_path": " > ".join(c.get("name", "") for c in category_tree if isinstance(c, dict)),
     }
