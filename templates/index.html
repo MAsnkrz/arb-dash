@@ -422,7 +422,7 @@ function fetchLogs(scanId) {
         let color = '#c9d1d9';
         if (l.msg.includes('&#9989;') || l.msg.includes('LEAD') || l.msg.includes('&#10004;')) color = '#22c55e';
         else if (l.msg.includes('&#10060;') || l.msg.includes('failed')) color = '#ef4444';
-        else if (l.msg.includes('not profitable')) color = '#888';
+        else if (l.msg.includes('not profitable') || l.msg.includes('skipped:')) color = '#888';
         else if (l.msg.startsWith('  â³')) color = '#6b7280';
         return `<div><span style="color:#555;user-select:none">${l.ts} </span><span style="color:${color}">${escHtml(l.msg)}</span></div>`;
       }).join('');
