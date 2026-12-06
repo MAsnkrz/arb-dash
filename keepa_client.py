@@ -116,4 +116,6 @@ def lookup_by_ean(ean: str) -> dict | None:
         "sellers":       num_sellers,
         "category":      category,
         "fba_fee":       fba_fee,   # None if Keepa didn't return it
+        "amazon_selling": amz_price is not None,
+        "category_path": " > ".join(c.get("name", "") for c in category_tree if isinstance(c, dict)),
     }

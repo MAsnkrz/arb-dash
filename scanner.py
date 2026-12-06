@@ -80,15 +80,10 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
     if webhook:
         discord_client.configure(webhook)
 
-    try:
-        min_roi    = float(settings.get("min_roi",    "0.15") or "0.15")
-        min_profit = float(settings.get("min_profit", "1.00") or "1.00")
-        max_bsr    = int(  settings.get("max_bsr",    "300000") or "300000")
-    except ValueError:
-        min_roi, min_profit, max_bsr = 0.15, 1.00, 300_000
+    filters = profit_engine.load_filters(settings)
 
     _slog(scan_id, f"Scan started — site={site['name']} mode={mode}")
-    _slog(scan_id, f"Filters: min_roi={min_roi*100:.0f}% min_profit=£{min_profit:.2f} max_bsr={max_bsr:,}")
+    _slog(scan_id, f"Filters: {profit_engine.describe_filters(filters)}")
 
     try:
         config  = __import__("json").loads(site.get("config_json") or "{}")
@@ -150,13 +145,9 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
             fba  = _fba_fee(kdata.get("category", ""), kdata.get("fba_fee"))
             calc = profit_engine.calculate(raw.price_ex, sell, fba)
 
-            if not profit_engine.is_profitable(calc, bsr,
-                                               min_roi=min_roi,
-                                               min_profit=min_profit,
-                                               max_bsr=max_bsr):
-                _slog(scan_id,
-                      f"  ↓ {kdata.get('asin','?')} — not profitable "
-                      f"(roi={calc['roi']*100:.1f}% profit=£{calc['profit']:.2f} bsr={bsr})")
+            reason = profit_engine.check_filters(calc, kdata, filters)
+            if reason:
+                _slog(scan_id, f"  ↓ {kdata.get('asin','?')} — skipped: {reason}")
                 time.sleep(1)
                 continue
 

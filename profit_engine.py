@@ -62,3 +62,98 @@ def is_profitable(result: dict, bsr: int | None,
     if bsr is not None and bsr > _max_bsr:
         return False
     return True
+
+
+# ── Lead filters (editable on the Settings page) ─────────────────────────────
+# Stored in the settings table as strings. 0 / blank = filter switched off.
+FILTER_DEFAULTS = {
+    "min_roi":            "0.15",    # fraction (0.15 = 15%)
+    "min_profit":         "1.00",    # £
+    "max_bsr":            "300000",  # 0 = no limit
+    "min_margin":         "0",       # fraction of sell price
+    "min_monthly_sales":  "0",       # Keepa monthlySold estimate
+    "max_sellers":        "0",       # number of NEW offers on the listing
+    "min_sell_price":     "0",       # £ Amazon sell price
+    "max_sell_price":     "0",       # £ Amazon sell price
+    "max_cost":           "0",       # £ buy price inc. VAT
+    "exclude_amazon":     "0",       # "1" = skip listings Amazon sells on
+    "exclude_categories": "",        # comma-separated words, matched on category path
+}
+
+
+def load_filters(settings: dict) -> dict:
+    """Turn stored settings strings into typed filter values."""
+    def num(key, cast=float):
+        try:
+            return cast(float(settings.get(key) or FILTER_DEFAULTS[key]))
+        except (TypeError, ValueError):
+            return cast(float(FILTER_DEFAULTS[key]))
+    def frac(key):  # older saves may hold a percentage (15) instead of a fraction (0.15)
+        v = num(key)
+        return v / 100 if v > 2 else v
+    words = settings.get("exclude_categories", FILTER_DEFAULTS["exclude_categories"]) or ""
+    return {
+        "min_roi":            frac("min_roi"),
+        "min_profit":         num("min_profit"),
+        "max_bsr":            num("max_bsr", int),
+        "min_margin":         frac("min_margin"),
+        "min_monthly_sales":  num("min_monthly_sales", int),
+        "max_sellers":        num("max_sellers", int),
+        "min_sell_price":     num("min_sell_price"),
+        "max_sell_price":     num("max_sell_price"),
+        "max_cost":           num("max_cost"),
+        "exclude_amazon":     str(settings.get("exclude_amazon", "0")) in ("1", "true", "on"),
+        "exclude_categories": [w.strip().lower() for w in words.split(",") if w.strip()],
+    }
+
+
+def describe_filters(f: dict) -> str:
+    parts = [f"ROI≥{f['min_roi']*100:.0f}%", f"profit≥£{f['min_profit']:.2f}"]
+    if f["max_bsr"]:            parts.append(f"BSR≤{f['max_bsr']:,}")
+    if f["min_margin"]:         parts.append(f"margin≥{f['min_margin']*100:.0f}%")
+    if f["min_monthly_sales"]:  parts.append(f"sales≥{f['min_monthly_sales']}/mo")
+    if f["max_sellers"]:        parts.append(f"sellers≤{f['max_sellers']}")
+    if f["min_sell_price"]:     parts.append(f"sell≥£{f['min_sell_price']:.2f}")
+    if f["max_sell_price"]:     parts.append(f"sell≤£{f['max_sell_price']:.2f}")
+    if f["max_cost"]:           parts.append(f"cost≤£{f['max_cost']:.2f}")
+    if f["exclude_amazon"]:     parts.append("no Amazon")
+    if f["exclude_categories"]: parts.append("excl: " + ", ".join(f["exclude_categories"]))
+    return " | ".join(parts)
+
+
+def check_filters(calc: dict, kdata: dict, f: dict) -> str | None:
+    """Return None if the product passes every filter, else a short reason."""
+    sell = kdata.get("amazon_price") or 0
+    bsr = kdata.get("bsr")
+    if calc["roi"] < f["min_roi"]:
+        return f"ROI {calc['roi']*100:.1f}% < {f['min_roi']*100:.0f}%"
+    if calc["profit"] < f["min_profit"]:
+        return f"profit £{calc['profit']:.2f} < £{f['min_profit']:.2f}"
+    if f["max_bsr"] and bsr is not None and bsr > f["max_bsr"]:
+        return f"BSR {bsr:,} > {f['max_bsr']:,}"
+    if f["min_margin"] and sell:
+        margin = calc["profit"] / sell
+        if margin < f["min_margin"]:
+            return f"margin {margin*100:.1f}% < {f['min_margin']*100:.0f}%"
+    if f["min_monthly_sales"]:
+        sales = kdata.get("monthly_sales") or 0
+        if sales < f["min_monthly_sales"]:
+            return f"sales {sales}/mo < {f['min_monthly_sales']}"
+    if f["max_sellers"]:
+        sellers = kdata.get("sellers") or 0
+        if sellers > f["max_sellers"]:
+            return f"{sellers} sellers > {f['max_sellers']}"
+    if f["min_sell_price"] and sell < f["min_sell_price"]:
+        return f"sell £{sell:.2f} < £{f['min_sell_price']:.2f}"
+    if f["max_sell_price"] and sell > f["max_sell_price"]:
+        return f"sell £{sell:.2f} > £{f['max_sell_price']:.2f}"
+    if f["max_cost"] and calc["cost_inc"] > f["max_cost"]:
+        return f"cost £{calc['cost_inc']:.2f} > £{f['max_cost']:.2f}"
+    if f["exclude_amazon"] and kdata.get("amazon_selling"):
+        return "Amazon sells this"
+    if f["exclude_categories"]:
+        path = (kdata.get("category_path") or kdata.get("category") or "").lower()
+        for w in f["exclude_categories"]:
+            if w in path:
+                return f"excluded category ({w})"
+    return None

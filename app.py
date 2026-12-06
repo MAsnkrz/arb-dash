@@ -10,6 +10,7 @@ from flask import (Flask, render_template, request, redirect, url_for,
 
 import db
 import scanner
+import profit_engine
 import keepa_client
 import discord_client
 from scrapers import REGISTRY
@@ -205,77 +206,87 @@ def api_scan_logs(scan_id):
 
 @app.route("/settings", methods=["GET"])
 def settings_page():
-    s = db.get_all_settings()
-    defaults = {
-        "keepa_api_key":  os.environ.get("KEEPA_API_KEY", ""),
-        "discord_webhook": os.environ.get("DISCORD_WEBHOOK", ""),
-        "min_roi":    "15",
-        "min_profit": "1.00",
-        "max_bsr":    "300000",
+    stored = db.get_all_settings()
+    f = profit_engine.load_filters(stored)
+    def n(v):  # tidy number for display: 2.0 -> "2", 2.5 -> "2.5"
+        return ("%g" % v) if v else ""
+    s = {
+        "keepa_api_key":      stored.get("keepa_api_key") or os.environ.get("KEEPA_API_KEY", ""),
+        "discord_webhook":    stored.get("discord_webhook") or os.environ.get("DISCORD_WEBHOOK", ""),
+        "min_roi":            "%g" % round(f["min_roi"] * 100, 2),
+        "min_profit":         "%.2f" % f["min_profit"],
+        "max_bsr":            n(f["max_bsr"]),
+        "min_margin":         n(round(f["min_margin"] * 100, 2)),
+        "min_monthly_sales":  n(f["min_monthly_sales"]),
+        "max_sellers":        n(f["max_sellers"]),
+        "min_sell_price":     n(f["min_sell_price"]),
+        "max_sell_price":     n(f["max_sell_price"]),
+        "max_cost":           n(f["max_cost"]),
+        "exclude_amazon":     f["exclude_amazon"],
+        "exclude_categories": ", ".join(f["exclude_categories"]),
     }
-    # Merge DB values over defaults
-    for k, v in s.items():
-        if v:
-            defaults[k] = v
-    # Convert stored decimals to display format
-    try:
-        defaults["min_roi"] = str(int(float(defaults.get("min_roi", "0.15") or "0.15") *
-                                      (100 if float(defaults.get("min_roi", "1")) < 2 else 1)))
-    except Exception:
-        pass
-    return render_template("settings.html", s=defaults)
+    return render_template("settings.html", s=s)
 
 
 @app.route("/settings", methods=["POST"])
 def settings_save():
-    keepa_key   = request.form.get("keepa_api_key", "").strip()
-    webhook     = request.form.get("discord_webhook", "").strip()
-    min_roi_pct = request.form.get("min_roi", "15").strip()
-    min_profit  = request.form.get("min_profit", "1.00").strip()
-    max_bsr     = request.form.get("max_bsr", "300000").strip()
-
-    # Validate
+    form = request.form
     errors = []
-    try:
-        roi_val = float(min_roi_pct) / 100.0
-        if roi_val <= 0:
-            errors.append("Min ROI must be > 0")
-    except ValueError:
-        errors.append("Min ROI must be a number")
-        roi_val = 0.15
 
-    try:
-        profit_val = float(min_profit)
-    except ValueError:
-        errors.append("Min profit must be a number")
-        profit_val = 1.0
+    def number(field, label, cast=float, scale=1.0, minimum=0.0, required=False):
+        raw = (form.get(field) or "").strip()
+        if raw == "":
+            if required:
+                errors.append(f"{label} is required")
+            return 0
+        try:
+            v = cast(float(raw))
+        except ValueError:
+            errors.append(f"{label} must be a number")
+            return 0
+        if v < minimum:
+            errors.append(f"{label} can't be below {minimum:g}")
+        return v * scale if scale != 1.0 else v
 
-    try:
-        bsr_val = int(max_bsr)
-    except ValueError:
-        errors.append("Max BSR must be an integer")
-        bsr_val = 300_000
+    values = {
+        "min_roi":           number("min_roi", "Min ROI", scale=0.01, required=True),
+        "min_profit":        number("min_profit", "Min profit", required=True),
+        "max_bsr":           number("max_bsr", "Max BSR", int),
+        "min_margin":        number("min_margin", "Min margin", scale=0.01),
+        "min_monthly_sales": number("min_monthly_sales", "Min monthly sales", int),
+        "max_sellers":       number("max_sellers", "Max sellers", int),
+        "min_sell_price":    number("min_sell_price", "Min sell price"),
+        "max_sell_price":    number("max_sell_price", "Max sell price"),
+        "max_cost":          number("max_cost", "Max buy price"),
+    }
+    if values["max_sell_price"] and values["min_sell_price"] > values["max_sell_price"]:
+        errors.append("Min sell price is higher than max sell price")
 
     if errors:
         for e in errors:
             flash(e, "error")
         return redirect(url_for("settings_page"))
 
+    keepa_key = (form.get("keepa_api_key") or "").strip()
+    webhook   = (form.get("discord_webhook") or "").strip()
     if keepa_key:
         db.set_setting("keepa_api_key", keepa_key)
         keepa_client.configure(keepa_key)
     if webhook:
         db.set_setting("discord_webhook", webhook)
         discord_client.configure(webhook)
-    db.set_setting("min_roi",    str(roi_val))
-    db.set_setting("min_profit", str(profit_val))
-    db.set_setting("max_bsr",    str(bsr_val))
+
+    for key, v in values.items():
+        db.set_setting(key, str(v))
+    db.set_setting("exclude_amazon", "1" if form.get("exclude_amazon") else "0")
+    cats = [c.strip() for c in (form.get("exclude_categories") or "").split(",") if c.strip()]
+    db.set_setting("exclude_categories", ", ".join(cats))
 
     # Reset apply flag so changes take effect next request
     global _settings_applied
     _settings_applied = False
 
-    flash("Settings saved.", "success")
+    flash("Settings saved — they apply from the next scan.", "success")
     return redirect(url_for("settings_page"))
 
 
