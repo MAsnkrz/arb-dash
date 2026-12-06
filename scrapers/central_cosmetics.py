@@ -63,32 +63,94 @@ def _parse_product_card(a_tag) -> tuple[str, str, str, float]:
     return ext, url, title, price_ex
 
 
-def _fetch_ean_from_page(url: str) -> str:
-    """Fetch product page and extract EAN from JSON-LD."""
-    r = _get(url)
-    if not r:
-        return ""
-    soup = BeautifulSoup(r.text, "html.parser")
+def _iter_ld_nodes(data):
+    """Yield every dict in a JSON-LD blob, including inside @graph / lists."""
+    if isinstance(data, list):
+        for item in data:
+            yield from _iter_ld_nodes(item)
+    elif isinstance(data, dict):
+        yield data
+        for key in ("@graph", "mainEntity", "itemListElement"):
+            if key in data:
+                yield from _iter_ld_nodes(data[key])
 
-    # 1) JSON-LD
+
+def _is_product(node: dict) -> bool:
+    t = node.get("@type", "")
+    return "Product" in (t if isinstance(t, list) else [t])
+
+
+def _parse_product_page(html: str) -> dict:
+    """Return {'title', 'ean', 'price_ex'} from a product page.
+
+    Central Cosmetics (WooCommerce + Yoast) puts the Product inside a JSON-LD
+    @graph, with gtin13 = EAN and offers.price = price ex VAT. The visible
+    <bdi> prices on the page include the mini-cart (£0.00) and related
+    products, so they are only used as a last resort.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    out = {"title": "", "ean": "", "price_ex": 0.0}
+
     for tag in soup.find_all("script", type="application/ld+json"):
         try:
-            data = json.loads(tag.string or "")
-            for field in ("gtin13", "gtin", "gtin8", "sku", "mpn"):
-                val = data.get(field, "")
-                if val and re.match(r"^\d{8,14}$", str(val).strip()):
-                    return str(val).strip()
+            data = json.loads(tag.string or tag.get_text() or "")
         except Exception:
-            pass
+            continue
+        for node in _iter_ld_nodes(data):
+            if not _is_product(node):
+                continue
+            out["title"] = out["title"] or str(node.get("name", "")).strip()
+            if not out["ean"]:
+                for field in ("gtin13", "gtin", "gtin8", "gtin14", "sku", "mpn"):
+                    val = str(node.get(field, "") or "").strip()
+                    if re.match(r"^\d{8,14}$", val):
+                        out["ean"] = val
+                        break
+            if not out["price_ex"]:
+                offers = node.get("offers") or []
+                offers = offers if isinstance(offers, list) else [offers]
+                for off in offers:
+                    if not isinstance(off, dict):
+                        continue
+                    specs = off.get("priceSpecification") or []
+                    specs = specs if isinstance(specs, list) else [specs]
+                    for spec in specs + [off]:
+                        try:
+                            price = float(str(spec.get("price", "")).replace(",", ""))
+                        except (TypeError, ValueError):
+                            continue
+                        if price > 0:
+                            inc_vat = spec.get("valueAddedTaxIncluded")
+                            if str(inc_vat).lower() in ("true", "1"):
+                                price = round(price / 1.2, 2)
+                            out["price_ex"] = price
+                            break
+                    if out["price_ex"]:
+                        break
 
-    # 2) Meta tag
-    meta = soup.find("meta", {"itemprop": "gtin13"}) or soup.find("meta", {"itemprop": "sku"})
-    if meta:
-        val = meta.get("content", "").strip()
-        if re.match(r"^\d{8,14}$", val):
-            return val
+    text = soup.get_text(" ", strip=True)
+    if not out["ean"]:
+        m = re.search(r"\b(?:EAN|SKU)\s*:\s*(\d{8,14})\b", text)
+        if m:
+            out["ean"] = m.group(1)
+    if not out["title"]:
+        h1 = soup.find("h1", class_="product_title") or soup.find("h1")
+        if h1:
+            out["title"] = h1.get_text(strip=True)
+    if not out["price_ex"]:
+        el = soup.select_one(".summary p.price ins bdi, .summary p.price bdi")
+        if el:
+            try:
+                out["price_ex"] = float(el.get_text().replace("£", "").replace(",", "").strip())
+            except ValueError:
+                pass
+    return out
 
-    return ""
+
+def _fetch_ean_from_page(url: str) -> str:
+    """Fetch a product page and return its EAN ('' if none)."""
+    r = _get(url)
+    return _parse_product_page(r.text)["ean"] if r else ""
 
 
 class CentralCosmeticsScraper(BaseScraper):
@@ -110,11 +172,12 @@ class CentralCosmeticsScraper(BaseScraper):
                 ext, purl, title, price_ex = _parse_product_card(a)
                 if not purl:
                     continue
-                ean = _fetch_ean_from_page(purl)
+                page_r = _get(purl)
+                info = _parse_product_page(page_r.text) if page_r else {}
                 time.sleep(0.3)
                 products.append(RawProduct(
-                    external_id=ext, url=purl, title=title,
-                    ean=ean, price_ex=price_ex
+                    external_id=ext, url=purl, title=info.get("title") or title,
+                    ean=info.get("ean", ""), price_ex=info.get("price_ex") or price_ex
                 ))
 
             # Check if there's a next page
@@ -152,36 +215,8 @@ class CentralCosmeticsScraper(BaseScraper):
             if not r2:
                 continue
 
-            soup  = BeautifulSoup(r2.text, "html.parser")
-            title = ""
-            h1    = soup.find("h1", class_="product_title") or soup.find("h1")
-            if h1:
-                title = h1.get_text(strip=True)
-
-            # Price
-            price_ex = 0.0
-            bdi = soup.find("bdi")
-            if bdi:
-                txt = bdi.get_text().replace("£", "").replace(",", "").strip()
-                try:
-                    price_ex = float(txt)
-                except ValueError:
-                    pass
-
-            ean = _fetch_ean_from_page.__wrapped__(soup) if hasattr(_fetch_ean_from_page, "__wrapped__") else ""
-            # Inline EAN extraction (we already have the soup)
-            for tag in soup.find_all("script", type="application/ld+json"):
-                try:
-                    data = json.loads(tag.string or "")
-                    for field in ("gtin13", "gtin", "gtin8", "sku", "mpn"):
-                        val = data.get(field, "")
-                        if val and re.match(r"^\d{8,14}$", str(val).strip()):
-                            ean = str(val).strip()
-                            break
-                except Exception:
-                    pass
-                if ean:
-                    break
+            info = _parse_product_page(r2.text)
+            title, ean, price_ex = info["title"], info["ean"], info["price_ex"]
 
             products.append(RawProduct(
                 external_id=ext, url=purl, title=title,
