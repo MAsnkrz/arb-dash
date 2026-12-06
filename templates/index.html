@@ -48,6 +48,9 @@
   .site-row { display: flex; align-items: center; gap: .5rem; padding: .6rem .8rem; border-radius: 8px; border: 1px solid var(--border); background: #111118; margin-bottom: .4rem; }
   .site-row .site-name { font-weight: 600; flex: 1; }
   .pulse { animation: pulse 1.5s infinite; }
+  .scan-bar { height: 4px; background: #2a2a35; border-radius: 2px; margin-top: 4px; min-width: 90px; overflow: hidden; }
+  .scan-bar > div { height: 100%; background: var(--pink); transition: width .6s ease; }
+  .scan-sub { font-size: .7rem; color: #a1a1aa; }
   @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
   .roi-high { color: var(--green); font-weight: 700; }
   .roi-mid  { color: var(--amber); font-weight: 600; }
@@ -210,13 +213,26 @@
                     <span class="scan-status-error"><i class="bi bi-x-circle-fill"></i> Error</span>
                   {% endif %}
                 </td>
-                <td>{{ sc.products_seen or '--' }}</td>
+                <td class="scan-products" data-scan-id="{{ sc.id }}" data-running="{{ 1 if sc.status == 'running' else 0 }}">
+                  {% if sc.status == 'running' %}
+                    {% if sc.phase == 'checking' and sc.products_seen %}
+                      <strong>{{ sc.products_checked }}</strong> / {{ sc.products_seen }} checked
+                      <div class="scan-bar"><div style="width:{{ (100 * sc.products_checked / sc.products_seen) | round(0) }}%"></div></div>
+                      <div class="scan-sub">{{ sc.keepa_hits }} on Amazon</div>
+                    {% else %}
+                      Collecting&hellip; <strong>{{ sc.products_seen or 0 }}</strong> found
+                    {% endif %}
+                  {% else %}
+                    {{ sc.products_seen or '--' }}
+                    {% if sc.keepa_hits %}<div class="scan-sub">{{ sc.keepa_hits }} on Amazon</div>{% endif %}
+                  {% endif %}
+                </td>
                 <td>
                   {% if sc.new_products %}
                   <span class="badge badge-green">+{{ sc.new_products }}</span>
                   {% else %}{% endif %}
                 </td>
-                <td>
+                <td class="scan-leads" data-scan-id="{{ sc.id }}">
                   {% if sc.leads_found %}
                   <span class="badge badge-pink">{{ sc.leads_found }}</span>
                   {% else %}{% endif %}
@@ -459,20 +475,39 @@ function escHtml(s) {
   return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
 
-// Auto-refresh every 30s if a scan is running
+// Live scan counter: poll /api/scans every 4s while a scan is running,
+// and reload once when it finishes so stats and leads refresh.
 (function() {
-  const hasRunning = document.querySelector('.pulse') !== null;
-  let countdown = 30;
   const lbl = document.getElementById('last-refresh');
-  if (hasRunning) {
-    const iv = setInterval(() => {
-      countdown--;
-      if (lbl) lbl.textContent = `Refreshing in ${countdown}s...`;
-      if (countdown <= 0) { clearInterval(iv); location.reload(); }
-    }, 1000);
-  } else {
-    if (lbl) lbl.textContent = '';
+  const running = document.querySelectorAll('.scan-products[data-running="1"]');
+  if (!running.length) { if (lbl) lbl.textContent = ''; return; }
+  if (lbl) lbl.textContent = 'Live';
+
+  function progressHtml(sc) {
+    if (sc.phase === 'checking' && sc.products_seen) {
+      const pct = Math.round(100 * (sc.products_checked || 0) / sc.products_seen);
+      return `<strong>${sc.products_checked || 0}</strong> / ${sc.products_seen} checked` +
+             `<div class="scan-bar"><div style="width:${pct}%"></div></div>` +
+             `<div class="scan-sub">${sc.keepa_hits || 0} on Amazon</div>`;
+    }
+    return `Collecting&hellip; <strong>${sc.products_seen || 0}</strong> found`;
   }
+
+  const timer = setInterval(async () => {
+    try {
+      const scans = await (await fetch('/api/scans', {cache: 'no-store'})).json();
+      let finished = false;
+      scans.forEach(sc => {
+        const cell = document.querySelector(`.scan-products[data-scan-id="${sc.id}"]`);
+        if (!cell || cell.dataset.running !== '1') return;
+        if (sc.status !== 'running') { finished = true; return; }
+        cell.innerHTML = progressHtml(sc);
+        const leads = document.querySelector(`.scan-leads[data-scan-id="${sc.id}"]`);
+        if (leads) leads.innerHTML = sc.leads_found ? `<span class="badge badge-pink">${sc.leads_found}</span>` : '';
+      });
+      if (finished) { clearInterval(timer); location.reload(); }
+    } catch (e) {}
+  }, 4000);
 })();
 </script>
 </body>
