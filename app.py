@@ -50,6 +50,12 @@ def _seed_default_sites():
         scraper_key="central_cosmetics",
         config={},
     )
+    db.upsert_site(
+        name="Very Cosmetics",
+        base_url="https://www.verycosmetics.co.uk",
+        scraper_key="very_cosmetics",
+        config={},
+    )
 
     # Seed settings defaults from env vars if not already in DB
     env_keepa   = os.environ.get("KEEPA_API_KEY", "")

@@ -162,6 +162,13 @@ def get_product_check(site_id, external_id):
     return (row["keepa_checked_at"], row["keepa_price_ex"]) if row else (None, None)
 
 
+def get_known_ean(site_id, external_id):
+    with get_conn() as conn:
+        row = conn.execute("SELECT ean FROM products WHERE site_id=? AND external_id=?",
+                           (site_id, external_id)).fetchone()
+    return (row["ean"] or "") if row else ""
+
+
 def mark_keepa_checked(product_id, price_ex):
     now = datetime.now(timezone.utc).isoformat()
     with get_conn() as conn:

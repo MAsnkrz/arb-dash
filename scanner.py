@@ -100,6 +100,7 @@ def run_scan(site: dict, mode: str = "new_arrivals") -> int:
             if n % 50 == 0:
                 _slog(scan_id, f"  …{n} products collected so far")
         scraper.progress = _collected
+        scraper.known_ean = lambda ext: db.get_known_ean(site["id"], ext)
 
         products = (
             scraper.fetch_all_products() if mode == "full"
