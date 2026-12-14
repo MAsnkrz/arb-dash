@@ -19,6 +19,7 @@ class BaseScraper(ABC):
     def __init__(self, config: dict):
         self.config = config
         self.progress = None   # optional callback(count_found_so_far)
+        self.known_ean = None  # optional callback(external_id) -> EAN already stored
 
     def _report(self, count: int):
         if self.progress:
