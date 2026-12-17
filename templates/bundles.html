@@ -144,7 +144,8 @@
           <td><span class="badge {{ 'badge-green' if r.confidence=='High' else 'badge-amber' if r.confidence=='Medium' else 'badge-red' }}">{{ r.confidence }}</span>
             <div class="text-muted" style="font-size:.7rem">{{ r.kind }}</div></td>
           <td style="max-width:280px"><a href="https://www.amazon.co.uk/dp/{{ r.asin }}" target="_blank">{{ r.title[:110] }}</a>
-            <div class="text-muted" style="font-size:.7rem">{{ r.asin }} · {{ r.category }}</div></td>
+            <div class="text-muted" style="font-size:.7rem"><span style="font-family:monospace;user-select:all;color:var(--text)">{{ r.asin }}</span>
+              · <a href="{{ r.sas }}" target="_blank">SellerAmp</a> · {{ r.category }}</div></td>
           <td style="max-width:300px;font-size:.75rem">
             {% if r.parts %}{% for p in r.parts %}<div>{{ p.qty }}× <a href="{{ p.url }}" target="_blank">{{ p.name }}</a> · £{{ '%.2f'|format(p.price) }} · {{ p.unit }}</div>{% endfor %}
             {% else %}{{ r.parts_text }}{% endif %}</td>
