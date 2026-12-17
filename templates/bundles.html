@@ -114,9 +114,26 @@
         <div class="card-body">
           <div id="prog" class="mb-3" style="font-size:.9rem">…</div>
           <div class="progress mb-3" style="height:8px;background:#222"><div id="bar" class="progress-bar" style="background:var(--pink);width:0%"></div></div>
+          {% if diff %}
+          <div class="mb-2 p-2" style="background:#111;border:1px solid var(--border);border-radius:8px;font-size:.85rem">
+            <b>🔄 Changes since last run:</b>
+            🆕 {{ diff.added|length }} new · 🔁 {{ diff.back|length }} back in stock · 📉 {{ diff.down|length }} cheaper ·
+            📈 {{ diff.up|length }} dearer · ❌ {{ diff.gone|length }} out of stock
+            <div class="text-muted" style="font-size:.78rem">Update searches {{ diff.brands|length }} brand(s) ≈
+              {{ diff.tokens }} tokens ≈ {{ ((diff.tokens / 21)|round(0))|int }} min, and reprices every existing match for free.</div>
+          </div>
+          {% endif %}
+          <div class="d-flex gap-2 flex-wrap mb-2">
+            <form method="post" action="/bundles/start"><input type="hidden" name="mode" value="update">
+              <button class="btn btn-pink btn-sm" {{ 'disabled' if not diff }}><i class="bi bi-arrow-repeat me-1"></i>Update</button></form>
+            <form method="post" action="/bundles/start"><input type="hidden" name="mode" value="recheck_leads">
+              <button class="btn btn-sm btn-outline-pink" {{ 'disabled' if not n_leads }}>Recheck Amazon · leads ({{ n_leads }})</button></form>
+            <form method="post" action="/bundles/start"><input type="hidden" name="mode" value="recheck_all">
+              <button class="btn btn-sm btn-outline-pink" {{ 'disabled' if not n_live }}>Recheck Amazon · all ({{ n_live }} ≈ {{ ((n_live / 21 / 60)|round(1)) }} h)</button></form>
+          </div>
           <div class="d-flex gap-2 flex-wrap">
-            <form method="post" action="/bundles/start"><button class="btn btn-pink btn-sm"><i class="bi bi-play-fill me-1"></i>Start / Resume</button></form>
-            <form method="post" action="/bundles/start"><input type="hidden" name="fresh" value="1"><button class="btn btn-sm btn-outline-pink">Start fresh</button></form>
+            <form method="post" action="/bundles/start"><button class="btn btn-sm btn-outline-pink"><i class="bi bi-play-fill me-1"></i>Full run / Resume</button></form>
+            <form method="post" action="/bundles/start"><input type="hidden" name="fresh" value="1"><button class="btn btn-sm btn-outline-pink">Full run fresh</button></form>
             <form method="post" action="/bundles/stop"><button class="btn btn-sm" style="background:#222;color:var(--muted);border:1px solid var(--border)"><i class="bi bi-stop-fill me-1"></i>Stop</button></form>
             <a href="/bundles/results.csv" class="btn btn-sm btn-outline-pink ms-auto"><i class="bi bi-download me-1"></i>CSV (all {{ total }})</a>
           </div>
@@ -142,6 +159,8 @@
         {% for r in rows %}
         <tr>
           <td><span class="badge {{ 'badge-green' if r.confidence=='High' else 'badge-amber' if r.confidence=='Medium' else 'badge-red' }}">{{ r.confidence }}</span>
+            {% if r.unavailable %}<div><span class="badge badge-red">Rayburn OOS</span></div>{% endif %}
+            {% if r.no_offer %}<div><span class="badge badge-red">No Amazon offer</span></div>{% endif %}
             <div class="text-muted" style="font-size:.7rem">{{ r.kind }}</div></td>
           <td style="max-width:280px"><a href="https://www.amazon.co.uk/dp/{{ r.asin }}" target="_blank">{{ r.title[:110] }}</a>
             <div class="text-muted" style="font-size:.7rem"><span style="font-family:monospace;user-select:all;color:var(--text)">{{ r.asin }}</span>
@@ -172,8 +191,11 @@ async function poll(){
     const total = p.searches_total || 0, done = (p.done||[]).length;
     const pct = total ? Math.round(done/total*100) : 0;
     document.getElementById('bar').style.width = pct + '%';
-    const label = {running:'🟢 Running', done:'✅ Finished', stopped:'⏹ Stopped', interrupted:'⚠️ Interrupted — press Start / Resume', idle:'Not started'}[p.status] || p.status;
-    document.getElementById('prog').innerHTML = `<b>${label}</b>` + (total ? ` · ${done}/${total} searches (${pct}%) · ${p.matches||0} matches · <b style="color:var(--green)">${p.leads||0} leads</b>` : '')
+    const modeName = {full:'Full run', update:'Update', recheck_leads:'Amazon recheck (leads)', recheck_all:'Amazon recheck (all)'}[p.mode||'full'];
+    const label = {running:'🟢 Running', done:'✅ Finished', error:'❌ Error', stopped:'⏹ Stopped', interrupted:'⚠️ Interrupted — press Start / Resume', idle:'Not started'}[p.status] || p.status;
+    document.getElementById('prog').innerHTML = `<b>${label}</b> <span class="text-muted">${p.status!=='idle'?modeName:''}</span>` + (total ? ` · ${done}/${total} ${(p.mode||'').startsWith('recheck')?'batches':'searches'} (${pct}%)` : '')
+      + ` · ${p.matches||0} matches · <b style="color:var(--green)">${p.leads||0} leads</b>` + (p.new_leads ? ` · ${p.new_leads} new` : '')
+      + (p.repriced ? ` · ${p.repriced} repriced` : '') + (p.error ? `<div style="color:var(--red)">Error: ${p.error}</div>` : '')
       + (p.current ? `<div class="text-muted" style="font-size:.8rem">Searching: “${p.current}”</div>` : '')
       + (p.tokens_left != null ? `<div class="text-muted" style="font-size:.8rem">Keepa tokens left: ${p.tokens_left}</div>` : '');
   }catch(e){}
