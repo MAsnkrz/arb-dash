@@ -463,19 +463,80 @@ def post_discord(r):
         log.warning("Discord post failed: %s", e)
 
 
+# ── snapshot baseline & diff ─────────────────────────────────────────────────────
+
+BASELINE_FILE = os.path.join(DATA_DIR, "bundle_baseline_snapshot.json")
+
+
+def _raw_items(path):
+    """{prod_no: {"name", "price", "in_stock"}} for every product in a snapshot file."""
+    raw = _read(path, {})
+    out = {}
+    for v in (raw.values() if isinstance(raw, dict) else raw):
+        pn = str(v.get("prod_no", "")).strip()
+        if not pn:
+            continue
+        out[pn] = {"name": (v.get("name") or "").strip(),
+                   "price": float(v.get("promo_price") or v.get("unit_price") or 0),
+                   "in_stock": bool(v.get("in_stock"))}
+    return out
+
+
+def save_baseline():
+    """Remember the snapshot the current results were built from."""
+    if os.path.exists(SNAPSHOT_FILE):
+        with open(SNAPSHOT_FILE, "rb") as a, open(BASELINE_FILE + ".tmp", "wb") as b:
+            b.write(a.read())
+        os.replace(BASELINE_FILE + ".tmp", BASELINE_FILE)
+
+
+def before_new_upload():
+    """Called before a new snapshot overwrites the old one: if no baseline exists yet,
+    the old snapshot IS the baseline (it's what the existing results came from)."""
+    if not os.path.exists(BASELINE_FILE) and os.path.exists(SNAPSHOT_FILE) and results():
+        save_baseline()
+
+
+def diff():
+    """What changed between the baseline snapshot and the current one."""
+    if not os.path.exists(BASELINE_FILE):
+        return None
+    old, new = _raw_items(BASELINE_FILE), _raw_items(SNAPSHOT_FILE)
+    added = [pn for pn, v in new.items() if v["in_stock"] and pn not in old]
+    back = [pn for pn, v in new.items() if v["in_stock"] and pn in old and not old[pn]["in_stock"]]
+    gone = [pn for pn, v in old.items() if v["in_stock"] and (pn not in new or not new[pn]["in_stock"])]
+    down = [pn for pn, v in new.items() if pn in old and v["price"] and old[pn]["price"]
+            and v["price"] < old[pn]["price"] - 0.004]
+    up = [pn for pn, v in new.items() if pn in old and v["price"] and old[pn]["price"]
+          and v["price"] > old[pn]["price"] + 0.004]
+    items = {i["prod_no"]: i for i in load_snapshot()}
+    brands = set()
+    for pn in added + back:
+        it = items.get(pn)
+        if it:
+            w = _norm(it["name"]).split()
+            if w:
+                brands.add(w[0])
+    groups = brand_groups(list(items.values()))
+    searches = [(k, t) for k, t in plan(list(items.values()))["searches"] if k in brands and k in groups]
+    return {"added": added, "back": back, "gone": gone, "down": down, "up": up,
+            "brands": sorted(brands), "searches": searches,
+            "tokens": len(searches) * SEARCH_TOKENS}
+
+
 # ── run ──────────────────────────────────────────────────────────────────────────
 
 def is_running():
     return progress().get("status") == "running"
 
 
-def start(resume=True):
+def start(resume=True, mode="full"):
     global _thread
     if is_running():
         return False
     if os.path.exists(STOP_FILE):
         os.remove(STOP_FILE)
-    _thread = threading.Thread(target=_run, args=(resume,), daemon=True)
+    _thread = threading.Thread(target=_run, args=(resume, mode), daemon=True)
     _thread.start()
     return True
 
@@ -484,26 +545,74 @@ def stop():
     open(STOP_FILE, "w").close()
 
 
-def _run(resume):
-    items = load_snapshot()
-    p = plan(items)
-    groups = brand_groups(items)
-    settings = db.get_all_settings()
-    filt = profit_engine.load_filters(settings or {})
-    min_profit, min_roi = filt["min_profit"], filt["min_roi"] * 100
+def _filters():
+    filt = profit_engine.load_filters(db.get_all_settings() or {})
+    return filt["min_profit"], filt["min_roi"] * 100
 
-    prev = _read(PROGRESS_FILE, {})
-    done = set(prev.get("done", [])) if resume and prev.get("status") in ("running", "interrupted", "stopped") \
-        and prev.get("snapshot_items") == len(items) else set()
-    found = {r["asin"]: r for r in results()} if done else {}
-    st = {"status": "running", "started": prev.get("started") if done else datetime.now(timezone.utc).isoformat(),
-          "snapshot_items": len(items), "searches_total": len(p["searches"]), "done": sorted(done),
-          "matches": len(found), "leads": sum(1 for r in found.values() if r.get("lead")),
-          "current": "", "heartbeat": time.time(), "tokens_planned": p["tokens"]}
-    _write(PROGRESS_FILE, st)
-    log.info("Bundle finder: %d searches (%d already done)", len(p["searches"]), len(done))
 
-    for key, term in p["searches"]:
+def _set_lead(row, min_profit, min_roi):
+    """Recompute the lead flag; returns True if this row has just become a lead."""
+    was = row.get("lead", False)
+    if row.get("confidence") != "Check" and row.get("roi", 0) > 400:
+        row["confidence"] = "Check"
+    row["lead"] = (not row.get("unavailable") and row["profit"] >= min_profit
+                   and row["roi"] >= min_roi and row["confidence"] in ("High", "Medium"))
+    return row["lead"] and not was
+
+
+def _make_row(amz, m, key):
+    pf = profit(amz, m)
+    if not pf:
+        return None
+    row = {**{k: amz[k] for k in ("asin", "title", "price", "price_src", "avg90", "sellers",
+                                  "monthly", "drops30", "rank", "category")},
+           **pf, "kind": m["kind"], "confidence": m["confidence"], "brand": key,
+           "ref_pct": amz["ref_pct"], "fba_fee": amz["fba_fee"],
+           "parts": [{"prod_no": it["prod_no"], "name": it["name"], "qty": q,
+                      "price": it["unit_price"], "unit": it["unit"], "ean": it["ean"],
+                      "url": RAYBURN_URL.format(it["prod_no"])} for it, q in m["parts"]],
+           "parts_text": " + ".join(f"{q}× {it['name']} (#{it['prod_no']}, £{it['unit_price']:.2f}, {it['unit']})"
+                                    for it, q in m["parts"])}
+    if row.pop("suspicious", False):
+        row["confidence"] = "Check"      # >400% ROI is nearly always a mismatch
+    return row
+
+
+def _parts_text(row):
+    return " + ".join(f"{p['qty']}× {p['name']} (#{p['prod_no']}, £{p['price']:.2f}, {p['unit']})"
+                      for p in row["parts"])
+
+
+def _reprice_from_snapshot(found, st, min_profit, min_roi):
+    """Apply new Rayburn prices / stock to existing matches (no Keepa tokens)."""
+    new = {i["prod_no"]: i for i in load_snapshot()}       # in-stock items only
+    changed = 0
+    for row in found.values():
+        parts = row.get("parts") or []
+        if not parts:
+            continue
+        old_cost = row["cost"]
+        missing = [p for p in parts if p["prod_no"] not in new]
+        row["unavailable"] = bool(missing)
+        for p in parts:
+            it = new.get(p["prod_no"])
+            if it and abs(it["unit_price"] - p["price"]) > 0.004:
+                p["price"] = it["unit_price"]
+        new_cost = round(sum(p["price"] * p["qty"] for p in parts), 2)
+        if abs(new_cost - old_cost) > 0.004:
+            changed += 1
+            row["profit"] = round(row["profit"] + old_cost - new_cost, 2)
+            row["cost"] = new_cost
+            row["roi"] = round(row["profit"] / new_cost * 100, 1) if new_cost else 0
+            row["parts_text"] = _parts_text(row)
+        if _set_lead(row, min_profit, min_roi):
+            st["new_leads"] += 1
+            post_discord(row)
+    st["repriced"] = changed
+
+
+def _search_loop(searches, groups, found, done, st, min_profit, min_roi):
+    for key, term in searches:
         if os.path.exists(STOP_FILE):
             st["status"] = "stopped"; break
         tag = f"{key}|{term}"
@@ -515,38 +624,122 @@ def _run(resume):
                                                 "stats": 90, "page": 0})
         for prod in (data or {}).get("products", []) or []:
             amz = _amazon_info(prod)
-            if not amz["asin"] or amz["asin"] in found or not amz["price"]:
+            if not amz["asin"] or amz["asin"] in found or not amz["price"] or key not in groups:
                 continue
             m = match(amz, key, groups[key]["items"])
             if not m:
                 continue
-            pf = profit(amz, m)
-            if not pf:
+            row = _make_row(amz, m, key)
+            if not row:
                 continue
-            row = {**{k: amz[k] for k in ("asin", "title", "price", "price_src", "avg90", "sellers",
-                                          "monthly", "drops30", "rank", "category")},
-                   **pf, "kind": m["kind"], "confidence": m["confidence"], "brand": key,
-                   "parts": [{"prod_no": it["prod_no"], "name": it["name"], "qty": q,
-                              "price": it["unit_price"], "unit": it["unit"], "ean": it["ean"],
-                              "url": RAYBURN_URL.format(it["prod_no"])} for it, q in m["parts"]],
-                   "parts_text": " + ".join(f"{q}× {it['name']} (#{it['prod_no']}, £{it['unit_price']:.2f}, {it['unit']})"
-                                            for it, q in m["parts"])}
-            if row.pop("suspicious", False):
-                row["confidence"] = "Check"      # >400% ROI is nearly always a mismatch
-            row["lead"] = (row["profit"] >= min_profit and row["roi"] >= min_roi
-                           and row["confidence"] in ("High", "Medium"))
             found[amz["asin"]] = row
-            if row["lead"]:
-                st["leads"] += 1
+            if _set_lead(row, min_profit, min_roi):
+                st["new_leads"] += 1
                 post_discord(row)
         done.add(tag)
-        st.update(done=sorted(done), matches=len(found), heartbeat=time.time())
+        st.update(done=sorted(done), matches=len(found), heartbeat=time.time(),
+                  leads=sum(1 for r in found.values() if r.get("lead")))
         _write(RESULTS_FILE, sorted(found.values(), key=lambda r: -r["profit"]))
         _write(PROGRESS_FILE, st)
 
+
+def _recheck_amazon(found, st, min_profit, min_roi, leads_only):
+    """Refresh Amazon price / sellers / sales for existing matches (1 token per ASIN)."""
+    rows = [r for r in found.values() if not r.get("unavailable")
+            and (r.get("lead") or not leads_only) and r.get("confidence") != "Check"]
+    asins = [r["asin"] for r in rows]
+    st["searches_total"] = (len(asins) + 99) // 100
+    for i in range(0, len(asins), 100):
+        if os.path.exists(STOP_FILE):
+            st["status"] = "stopped"; break
+        batch = asins[i:i + 100]
+        st.update(current=f"Amazon prices {i + 1}–{i + len(batch)} of {len(asins)}", heartbeat=time.time())
+        _write(PROGRESS_FILE, st)
+        data = keepa_client._request("product", {"domain": 2, "asin": ",".join(batch), "stats": 90})
+        for prod in (data or {}).get("products", []) or []:
+            row = found.get(prod.get("asin"))
+            if not row:
+                continue
+            amz = _amazon_info(prod)
+            for k in ("avg90", "sellers", "monthly", "drops30", "rank"):
+                row[k] = amz[k]
+            if not amz["price"]:
+                row["no_offer"] = True
+                row["lead"] = False
+                continue
+            row.pop("no_offer", None)
+            row["price"], row["price_src"] = amz["price"], amz["price_src"]
+            fba = amz["fba_fee"] if amz["fba_fee"] is not None else (row.get("fba_fee") or 3.00)
+            ref = amz["price"] * amz["ref_pct"]
+            vat = row.get("vat") or 0
+            pft = amz["price"] - amz["price"] * vat / (1 + vat) - ref - fba - row["cost"]
+            row.update(fees=round(ref + fba, 2), profit=round(pft, 2),
+                       roi=round(pft / row["cost"] * 100, 1) if row["cost"] else 0,
+                       ref_pct=amz["ref_pct"], fba_fee=fba,
+                       checked=datetime.now(timezone.utc).isoformat())
+            if _set_lead(row, min_profit, min_roi):
+                st["new_leads"] += 1
+                post_discord(row)
+        st["done"] = list(range(i // 100 + 1))
+        st.update(heartbeat=time.time(), leads=sum(1 for r in found.values() if r.get("lead")))
+        _write(RESULTS_FILE, sorted(found.values(), key=lambda r: -r["profit"]))
+        _write(PROGRESS_FILE, st)
+
+
+def _run(resume, mode="full"):
+    try:
+        _run_inner(resume, mode)
+    except Exception as e:
+        log.exception("Bundle finder crashed")
+        st = _read(PROGRESS_FILE, {})
+        st.update(status="error", error=str(e)[:300], heartbeat=time.time())
+        _write(PROGRESS_FILE, st)
+
+
+def _run_inner(resume, mode):
+    items = load_snapshot()
+    groups = brand_groups(items)
+    min_profit, min_roi = _filters()
+    prev = _read(PROGRESS_FILE, {})
+    st = {"status": "running", "mode": mode, "started": datetime.now(timezone.utc).isoformat(),
+          "snapshot_items": len(items), "done": [], "matches": 0, "leads": 0, "new_leads": 0,
+          "current": "", "heartbeat": time.time()}
+
+    if mode == "full":
+        p = plan(items)
+        done = set(prev.get("done", [])) if resume and prev.get("mode", "full") == "full" \
+            and prev.get("status") in ("running", "interrupted", "stopped") \
+            and prev.get("snapshot_items") == len(items) else set()
+        found = {r["asin"]: r for r in results()} if done else {}
+        if done:
+            st["started"] = prev.get("started") or st["started"]
+        st.update(searches_total=len(p["searches"]), done=sorted(done), matches=len(found),
+                  tokens_planned=p["tokens"])
+        _write(PROGRESS_FILE, st)
+        _search_loop(p["searches"], groups, found, done, st, min_profit, min_roi)
+
+    elif mode == "update":
+        d = diff() or {"searches": []}
+        found = {r["asin"]: r for r in results()}
+        st.update(searches_total=len(d["searches"]), matches=len(found),
+                  tokens_planned=len(d["searches"]) * SEARCH_TOKENS, current="Repricing existing matches")
+        _write(PROGRESS_FILE, st)
+        _reprice_from_snapshot(found, st, min_profit, min_roi)
+        _write(RESULTS_FILE, sorted(found.values(), key=lambda r: -r["profit"]))
+        _search_loop(d["searches"], groups, found, set(), st, min_profit, min_roi)
+
+    else:  # "recheck_leads" / "recheck_all"
+        found = {r["asin"]: r for r in results()}
+        st.update(matches=len(found))
+        _recheck_amazon(found, st, min_profit, min_roi, leads_only=(mode == "recheck_leads"))
+
     if st["status"] == "running":
         st["status"] = "done"
-    st.update(current="", heartbeat=time.time(), finished=datetime.now(timezone.utc).isoformat())
+        if mode in ("full", "update"):
+            save_baseline()          # next Update compares against this snapshot
+    st.update(current="", heartbeat=time.time(), finished=datetime.now(timezone.utc).isoformat(),
+              matches=len(found), leads=sum(1 for r in found.values() if r.get("lead")))
     _write(RESULTS_FILE, sorted(found.values(), key=lambda r: -r["profit"]))
     _write(PROGRESS_FILE, st)
-    log.info("Bundle finder %s: %d matches, %d leads", st["status"], st["matches"], st["leads"])
+    log.info("Bundle finder (%s) %s: %d matches, %d leads, %d new",
+             mode, st["status"], st["matches"], st["leads"], st["new_leads"])

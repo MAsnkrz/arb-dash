@@ -205,7 +205,11 @@ def bundles_page():
         shown = [r for r in rows if r.get("confidence") == conf]
     for r in shown[:500]:
         r["sas"] = bundle_finder.sas_url(r)
-    return render_template("bundles.html", plan=p, snap_time=snap_time, rows=shown[:500],
+    d = bundle_finder.diff() if items else None
+    n_leads = sum(1 for r in rows if r.get("lead"))
+    n_live = sum(1 for r in rows if not r.get("unavailable") and r.get("confidence") != "Check")
+    return render_template("bundles.html", plan=p, snap_time=snap_time, rows=shown[:500], diff=d,
+                           n_leads=n_leads, n_live=n_live,
                            total=len(rows), conf=conf, prog=bundle_finder.progress())
 
 
@@ -222,6 +226,7 @@ def bundles_snapshot():
         flash("That file isn't a valid Rayburn snapshot (JSON)", "error")
         return redirect(url_for("bundles_page"))
     os.makedirs(os.path.dirname(bundle_finder.SNAPSHOT_FILE), exist_ok=True)
+    bundle_finder.before_new_upload()
     with open(bundle_finder.SNAPSHOT_FILE, "w") as out:
         json.dump(data, out)
     flash(f"Snapshot uploaded — {len(data):,} products", "success")
@@ -230,12 +235,21 @@ def bundles_snapshot():
 
 @app.route("/bundles/start", methods=["POST"])
 def bundles_start():
+    mode = request.form.get("mode", "full")
+    if mode not in ("full", "update", "recheck_leads", "recheck_all"):
+        mode = "full"
+    msgs = {"full": "Full run started — leave it running overnight",
+            "update": "Update started — only changed brands are searched",
+            "recheck_leads": "Rechecking Amazon prices for your leads",
+            "recheck_all": "Rechecking Amazon prices for all matches"}
     if not bundle_finder.load_snapshot():
         flash("Upload a Rayburn snapshot first", "warning")
-    elif not bundle_finder.start(resume=request.form.get("fresh") != "1"):
+    elif mode == "update" and not bundle_finder.diff():
+        flash("Nothing to compare yet — run a full scan first", "warning")
+    elif not bundle_finder.start(resume=request.form.get("fresh") != "1", mode=mode):
         flash("The bundle finder is already running", "warning")
     else:
-        flash("Bundle finder started — leave it running overnight", "success")
+        flash(msgs[mode], "success")
     return redirect(url_for("bundles_page"))
 
 
