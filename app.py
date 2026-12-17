@@ -203,6 +203,8 @@ def bundles_page():
         shown = rows
     else:
         shown = [r for r in rows if r.get("confidence") == conf]
+    for r in shown[:500]:
+        r["sas"] = bundle_finder.sas_url(r)
     return render_template("bundles.html", plan=p, snap_time=snap_time, rows=shown[:500],
                            total=len(rows), conf=conf, prog=bundle_finder.progress())
 

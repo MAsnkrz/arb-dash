@@ -383,13 +383,13 @@ def results_csv():
     w = csv.writer(buf)
     w.writerow(["Confidence", "Type", "ASIN", "Amazon title", "Rayburn items x qty", "Bundle cost",
                 "Sell price", "Price source", "Avg 90d", "Fees", "VAT", "Profit", "ROI %",
-                "Sellers", "Sold/mo", "Rank drops 30d", "BSR", "Category", "Amazon link", "Rayburn links"])
+                "Sellers", "Sold/mo", "Rank drops 30d", "BSR", "Category", "Amazon link", "Rayburn links", "SellerAmp"])
     for r in results():
         w.writerow([r["confidence"], r["kind"], r["asin"], r["title"], r["parts_text"], r["cost"],
                     r["price"], r["price_src"], r["avg90"], r["fees"], f"{r['vat']*100:.0f}%",
                     r["profit"], r["roi"], r["sellers"], r["monthly"], r["drops30"], r["rank"],
                     r["category"], f"https://www.amazon.co.uk/dp/{r['asin']}",
-                    " | ".join(p["url"] for p in r.get("parts") or [])])
+                    " | ".join(p["url"] for p in r.get("parts") or []), sas_url(r)])
     return buf.getvalue()
 
 
@@ -409,6 +409,13 @@ def _graph(asin):
     return None
 
 
+def sas_url(r):
+    """SellerAmp lookup for the ASIN with the bundle cost (inc VAT) pre-filled."""
+    cost_inc = r["cost"] * (1 + (r.get("vat") or 0))
+    return (f"https://sas.selleramp.com/sas/lookup/?search_term={r['asin']}"
+            f"&sas_cost_price={cost_inc:.2f}")
+
+
 def _parts_md(r):
     lines = []
     for p in r.get("parts") or []:
@@ -426,8 +433,10 @@ def post_discord(r):
     icon = "🔥" if r["roi"] >= 30 else "🧩"
     fields = [
         {"name": "🧩 Build from Rayburn", "inline": False, "value": _parts_md(r)},
+        {"name": "🔢 ASIN (copy)", "inline": True, "value": f"`{r['asin']}`"},
         {"name": "🛒 Amazon", "inline": True,
-         "value": f"[{r['asin']}](https://www.amazon.co.uk/dp/{r['asin']})"},
+         "value": f"[View listing](https://www.amazon.co.uk/dp/{r['asin']})"},
+        {"name": "📍 SellerAmp", "inline": True, "value": f"[Open in SAS]({sas_url(r)})"},
         {"name": "💷 Bundle cost", "value": f"£{r['cost']:.2f}", "inline": True},
         {"name": f"🛒 Sell ({r['price_src']})", "value": f"£{r['price']:.2f}", "inline": True},
         {"name": "📉 Avg 90d", "value": f"£{r['avg90']:.2f}" if r["avg90"] else "—", "inline": True},
