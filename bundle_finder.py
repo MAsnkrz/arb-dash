@@ -28,6 +28,7 @@ SEARCH_TOKENS = 10            # Keepa search cost per call
 TOKENS_PER_MIN = 21
 
 _thread = None
+RAYBURN_URL = "https://www.rayburntrading.com/shop/search?query={}&page=1"
 
 
 # ── text helpers ────────────────────────────────────────────────────────────────
@@ -382,12 +383,13 @@ def results_csv():
     w = csv.writer(buf)
     w.writerow(["Confidence", "Type", "ASIN", "Amazon title", "Rayburn items x qty", "Bundle cost",
                 "Sell price", "Price source", "Avg 90d", "Fees", "VAT", "Profit", "ROI %",
-                "Sellers", "Sold/mo", "Rank drops 30d", "BSR", "Category", "Amazon link"])
+                "Sellers", "Sold/mo", "Rank drops 30d", "BSR", "Category", "Amazon link", "Rayburn links"])
     for r in results():
         w.writerow([r["confidence"], r["kind"], r["asin"], r["title"], r["parts_text"], r["cost"],
                     r["price"], r["price_src"], r["avg90"], r["fees"], f"{r['vat']*100:.0f}%",
                     r["profit"], r["roi"], r["sellers"], r["monthly"], r["drops30"], r["rank"],
-                    r["category"], f"https://www.amazon.co.uk/dp/{r['asin']}"])
+                    r["category"], f"https://www.amazon.co.uk/dp/{r['asin']}",
+                    " | ".join(p["url"] for p in r.get("parts") or [])])
     return buf.getvalue()
 
 
@@ -407,13 +409,25 @@ def _graph(asin):
     return None
 
 
+def _parts_md(r):
+    lines = []
+    for p in r.get("parts") or []:
+        lines.append(f"**{p['qty']}×** [{p['name'][:60]}]({p['url']}) · £{p['price']:.2f} · {p['unit']} · #{p['prod_no']}")
+    text = "\n".join(lines) or r["parts_text"]
+    while len(text) > 1020 and lines:                # Discord field limit
+        lines.pop(); text = "\n".join(lines) + "\n…"
+    return text
+
+
 def post_discord(r):
     hook = discord_client.WEBHOOK
     if not hook:
         return
     icon = "🔥" if r["roi"] >= 30 else "🧩"
     fields = [
-        {"name": "🧩 Build from Rayburn", "value": r["parts_text"][:1000], "inline": False},
+        {"name": "🧩 Build from Rayburn", "inline": False, "value": _parts_md(r)},
+        {"name": "🛒 Amazon", "inline": True,
+         "value": f"[{r['asin']}](https://www.amazon.co.uk/dp/{r['asin']})"},
         {"name": "💷 Bundle cost", "value": f"£{r['cost']:.2f}", "inline": True},
         {"name": f"🛒 Sell ({r['price_src']})", "value": f"£{r['price']:.2f}", "inline": True},
         {"name": "📉 Avg 90d", "value": f"£{r['avg90']:.2f}" if r["avg90"] else "—", "inline": True},
@@ -503,6 +517,9 @@ def _run(resume):
             row = {**{k: amz[k] for k in ("asin", "title", "price", "price_src", "avg90", "sellers",
                                           "monthly", "drops30", "rank", "category")},
                    **pf, "kind": m["kind"], "confidence": m["confidence"], "brand": key,
+                   "parts": [{"prod_no": it["prod_no"], "name": it["name"], "qty": q,
+                              "price": it["unit_price"], "unit": it["unit"], "ean": it["ean"],
+                              "url": RAYBURN_URL.format(it["prod_no"])} for it, q in m["parts"]],
                    "parts_text": " + ".join(f"{q}× {it['name']} (#{it['prod_no']}, £{it['unit_price']:.2f}, {it['unit']})"
                                             for it, q in m["parts"])}
             if row.pop("suspicious", False):
