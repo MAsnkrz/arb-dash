@@ -145,7 +145,9 @@
             <div class="text-muted" style="font-size:.7rem">{{ r.kind }}</div></td>
           <td style="max-width:280px"><a href="https://www.amazon.co.uk/dp/{{ r.asin }}" target="_blank">{{ r.title[:110] }}</a>
             <div class="text-muted" style="font-size:.7rem">{{ r.asin }} · {{ r.category }}</div></td>
-          <td style="max-width:300px;font-size:.75rem">{{ r.parts_text }}</td>
+          <td style="max-width:300px;font-size:.75rem">
+            {% if r.parts %}{% for p in r.parts %}<div>{{ p.qty }}× <a href="{{ p.url }}" target="_blank">{{ p.name }}</a> · £{{ '%.2f'|format(p.price) }} · {{ p.unit }}</div>{% endfor %}
+            {% else %}{{ r.parts_text }}{% endif %}</td>
           <td>£{{ '%.2f'|format(r.cost) }}</td>
           <td style="font-weight:600">£{{ '%.2f'|format(r.price) }}<div class="text-muted" style="font-size:.7rem">{{ r.price_src }}</div></td>
           <td style="color:var(--muted)">{{ '£%.2f'|format(r.avg90) if r.avg90 else '—' }}</td>
