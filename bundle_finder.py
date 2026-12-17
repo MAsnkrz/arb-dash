@@ -1,0 +1,512 @@
+"""
+Bundle Finder — match Rayburn wholesale items to Amazon UK bundles/multipacks.
+
+For every Rayburn brand that has in-stock items, search Keepa (Amazon UK) for
+"<brand> pack" (and "<brand> bundle" for bigger brands), then work out which
+Rayburn items each listing contains, what the bundle costs to build, and the
+FBA profit. Matching is deliberately loose on wording (abbreviations, typos,
+truncated names) but sizes must agree when both sides state one.
+
+State lives in files on the persistent volume (/data) so both gunicorn
+workers see the same progress, and an interrupted run can resume.
+"""
+import csv, difflib, io, json, logging, os, re, threading, time
+from datetime import datetime, timezone
+
+import requests
+
+import db, keepa_client, profit_engine, discord_client
+
+log = logging.getLogger("bundles")
+
+DATA_DIR      = os.path.dirname(os.environ.get("DB_PATH", "/data/arb_dash.db")) or "/data"
+SNAPSHOT_FILE = os.path.join(DATA_DIR, "rayburn_snapshot.json")
+PROGRESS_FILE = os.path.join(DATA_DIR, "bundle_progress.json")
+RESULTS_FILE  = os.path.join(DATA_DIR, "bundle_results.json")
+STOP_FILE     = os.path.join(DATA_DIR, "bundle_stop.flag")
+SEARCH_TOKENS = 10            # Keepa search cost per call
+TOKENS_PER_MIN = 21
+
+_thread = None
+
+
+# ── text helpers ────────────────────────────────────────────────────────────────
+
+ABBREV = {
+    "choc": "chocolate", "chocs": "chocolate", "dig": "digestive", "digs": "digestive",
+    "bisc": "biscuits", "biscs": "biscuits", "crm": "cream", "orig": "original",
+    "org": "original", "straw": "strawberry", "van": "vanilla", "rasp": "raspberry",
+    "carm": "caramel", "caram": "caramel", "ckn": "chicken", "chkn": "chicken",
+    "veg": "vegetable", "tom": "tomato", "mush": "mushroom", "sw": "sweet",
+    "slt": "salted", "sltd": "salted", "chs": "cheese", "ched": "cheddar",
+    "mcvitie": "mcvities", "mcvities": "mcvities", "foxs": "foxs", "fox": "foxs",
+    "jacobs": "jacobs", "jacob": "jacobs", "s/free": "sugarfree", "sf": "sugarfree",
+    "w/wings": "wings", "pk": "pack", "wht": "white", "blk": "black", "grn": "green",
+    "lge": "large", "lrg": "large", "sml": "small", "med": "medium", "ex": "extra",
+    "xtra": "extra", "asst": "assorted", "assd": "assorted",
+}
+
+STOP = set("""the and with for of pack packs bundle x g gm ml kg ltr l new box bag bags by
+each total count ct size per original assorted variety selection multipack gift sharing
+large mini individual individually wrapped perfect suitable vegetarians vegetarian vegan
+set party booklet in from on to a an pmp rrp price marked pm""".split())
+
+DATE_RE = re.compile(r"\b\d{1,2}/\d{2}(/\d{2,4})?\b")
+PRICE_RE = re.compile(r"£\s*\d+(\.\d+)?|\b\d+p\b")
+
+
+def _norm(s):
+    s = (s or "").lower().replace("’", "'").replace("'", "")
+    s = re.sub(r"(\d)\s*in\s*(\d)", r"\1in\2", s)          # "2 in 1" -> "2in1"
+    s = DATE_RE.sub(" ", s)
+    s = PRICE_RE.sub(" ", s)
+    return re.sub(r"[^a-z0-9/ ]", " ", s)
+
+
+def _tokens(s):
+    out = []
+    for w in _norm(s).split():
+        w = ABBREV.get(w, w)
+        if w.endswith("s") and len(w) > 4 and w not in ("mcvities", "foxs", "jacobs"):
+            w = w[:-1]
+        out.append(w)
+    return out
+
+
+def _bk(brand_key):
+    """Brand key in the same normalised/stemmed form as _tokens()."""
+    t = _tokens(brand_key)
+    return t[0] if t else brand_key
+
+
+def _distinct(s, brand=""):
+    brands = {brand, _bk(brand)} if brand else set()
+    return {w for w in _tokens(s) if (len(w) > 2 or w in ("2in1", "3in1", "4in1"))
+            and w not in STOP and not w.isdigit() and w not in brands}
+
+
+def _word_hit(w, bag):
+    if w in bag:
+        return True
+    for b in bag:
+        if len(w) >= 3 and len(b) >= 3 and (b.startswith(w) or w.startswith(b)):
+            return True        # truncated names: "shor" ~ "shortbread"
+        if len(w) >= 5 and difflib.SequenceMatcher(None, w, b).ratio() >= 0.84:
+            return True        # typos: "crinkley" ~ "crinckley"
+    return False
+
+
+def size_of(text):
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(kg|gm|g|grams?|ml|ltr|litre|l|cl)\b", (text or "").lower())
+    if not m:
+        return None
+    v, u = float(m.group(1)), m.group(2)
+    if u in ("gm", "gram", "grams"): u = "g"
+    if u == "kg": v, u = v * 1000, "g"
+    if u in ("ltr", "litre", "l"): v, u = v * 1000, "ml"
+    if u == "cl": v, u = v * 10, "ml"
+    return (v, u)
+
+
+def _size_close(a, b):
+    return a[1] == b[1] and abs(a[0] - b[0]) <= max(a[0], b[0]) * 0.05
+
+
+QTY_PATTERNS = [r"csx\s*(\d+)", r"pack of (\d+)", r"(\d+)\s*-?\s*pack\b", r"\b(\d+)\s*x\s*\d",
+                r"\bx\s*(\d+)\b", r"\b(\d+)\s*x\b", r"bundle of (\d+)", r"\((\d+)-pack\)",
+                r"total\s*-?\s*(\d+)", r"(\d+)\s*(?:bags|tins|boxes|tubs|packets|bottles|cans|jars)\b"]
+
+
+def qty_of(title, size_field=""):
+    t = f"{title} | {size_field}".lower()
+    for p in QTY_PATTERNS:
+        m = re.search(p, t)
+        if m and 1 < int(m.group(1)) <= 48:
+            return int(m.group(1))
+    return None
+
+
+# ── Rayburn snapshot ─────────────────────────────────────────────────────────────
+
+def load_snapshot():
+    try:
+        with open(SNAPSHOT_FILE) as f:
+            raw = json.load(f)
+    except Exception:
+        return []
+    items = []
+    for v in (raw.values() if isinstance(raw, dict) else raw):
+        name = (v.get("name") or "").strip()
+        if not name or not v.get("in_stock"):
+            continue
+        items.append({
+            "prod_no": str(v.get("prod_no", "")), "name": name,
+            "ean": str(v.get("ean") or "").strip(),
+            "unit_price": float(v.get("promo_price") or v.get("unit_price") or 0),
+            "case_price": float(v.get("case_price") or 0),
+            "pack": str(v.get("pack") or ""), "unit": str(v.get("unit") or ""),
+            "vat": float(v.get("vat_pct") or 0) / 100,
+            "stock_qty": v.get("stock_qty"),
+        })
+    return [i for i in items if i["unit_price"] > 0]
+
+
+AMBIGUOUS_FIRST = {"john", "del", "hat", "scottish", "highland", "fuel", "cafe", "gloves",
+                   "the", "mr", "dr", "st", "la", "le", "uncle", "old", "big", "little",
+                   "royal", "golden", "baby", "my", "pure", "real", "free"}
+
+
+def brand_groups(items):
+    """{brand_key: {"term": search words, "items": [...]}}"""
+    groups = {}
+    for it in items:
+        words = _norm(it["name"]).split()
+        if not words:
+            continue
+        key = words[0]
+        term = " ".join(words[:2]) if (key in AMBIGUOUS_FIRST or len(key) <= 3) and len(words) > 1 else key
+        g = groups.setdefault(key, {"term": term, "items": []})
+        g["items"].append(it)
+    return groups
+
+
+def plan(items=None):
+    items = items if items is not None else load_snapshot()
+    groups = brand_groups(items)
+    searches = []
+    for key, g in sorted(groups.items(), key=lambda kv: -len(kv[1]["items"])):
+        searches.append((key, f"{g['term']} pack"))
+        if len(g["items"]) >= 3:
+            searches.append((key, f"{g['term']} bundle"))
+    tokens = len(searches) * SEARCH_TOKENS
+    return {"items": len(items), "brands": len(groups), "searches": searches,
+            "tokens": tokens, "minutes": round(tokens / TOKENS_PER_MIN)}
+
+
+# ── Amazon side ──────────────────────────────────────────────────────────────────
+
+def _cur(stats, idx):
+    cur = (stats or {}).get("current") or []
+    v = cur[idx] if len(cur) > idx else -1
+    return v if v is not None and v > 0 else None
+
+
+def _amazon_info(prod):
+    stats = prod.get("stats") or {}
+    bb, new, fba = _cur(stats, 18), _cur(stats, 1), _cur(stats, 10)
+    price_p = bb or fba or new
+    avg90 = (stats.get("avg90") or [])
+    a90 = avg90[18] if len(avg90) > 18 and avg90[18] and avg90[18] > 0 else (
+          avg90[1] if len(avg90) > 1 and avg90[1] and avg90[1] > 0 else None)
+    fees = prod.get("fbaFees") or {}
+    return {
+        "asin": prod.get("asin"), "title": prod.get("title") or "",
+        "brand": prod.get("brand") or "", "manufacturer": prod.get("manufacturer") or "",
+        "size": prod.get("size") or "",
+        "price": round(price_p / 100, 2) if price_p else None,
+        "price_src": "Buy Box" if bb else ("FBA" if fba else "New"),
+        "avg90": round(a90 / 100, 2) if a90 else None,
+        "fba_fee": round((fees.get("pickAndPackFee") or 0) / 100, 2) or None,
+        "ref_pct": (prod.get("referralFeePercentage") or 15) / 100,
+        "rank": _cur(stats, 3), "sellers": _cur(stats, 11) or 0,
+        "monthly": prod.get("monthlySold") or 0,
+        "drops30": stats.get("salesRankDrops30") or 0,
+        "category": " > ".join(c.get("name", "") for c in (prod.get("categoryTree") or [])[:3]),
+    }
+
+
+_rare_cache = {}
+
+
+def _rare_words(brand_key, group_items):
+    """Words that tell items of one brand apart (flavour/variant), per brand."""
+    ck = (brand_key, len(group_items))
+    if ck not in _rare_cache:
+        bk = ABBREV.get(brand_key, brand_key)
+        sets = [_distinct(it["name"], bk) for it in group_items]
+        df = {}
+        for st in sets:
+            for w in st:
+                df[w] = df.get(w, 0) + 1
+        n = len(sets)
+        _rare_cache[ck] = {it["prod_no"]: ({w for w in st if n < 3 or df[w] / n < 0.5} or st)
+                           for it, st in zip(group_items, sets)}
+    return _rare_cache[ck]
+
+
+COUNT_RE = re.compile(r"(\d+)\s*(?:x\s*)?(pads|towels|tampons|liners|sachets|bags|count|ct|pcs|pieces|wipes|capsules|pods|tablets)\b")
+
+
+def _amazon_count(title, size):
+    t = f"{title} {size}".lower()
+    m = re.search(r"(\d+)\s*x\s*(\d+)", t)
+    if m and int(m.group(1)) <= 48:
+        return int(m.group(1)) * int(m.group(2))
+    nums = [int(x[0]) for x in COUNT_RE.findall(t)]
+    return max(nums) if nums else None
+
+
+def match(amz, brand_key, group_items):
+    """Return a match dict or None. Loose on wording, careful on size."""
+    title = amz["title"]
+    bag = set(_tokens(f"{title} {amz['brand']} {amz['manufacturer']}"))
+    if not _word_hit(_bk(ABBREV.get(brand_key, brand_key)), bag):
+        return None
+    title_bag = set(_tokens(title))
+    asize = size_of(title) or size_of(amz["size"])
+    rare = _rare_words(brand_key, group_items)
+    acount = _amazon_count(title, amz["size"])
+    cands = []
+    for it in group_items:
+        rw = _distinct(it["name"], ABBREV.get(brand_key, brand_key))
+        if not rw:
+            continue
+        hits = sum(1 for w in rw if _word_hit(w, title_bag))
+        cover = hits / len(rw)
+        if cover < 0.5:
+            continue
+        if not any(_word_hit(w, title_bag) for w in rare.get(it["prod_no"], rw)):
+            continue                     # flavour / variant word must be there
+        isize = size_of(it["unit"]) or size_of(it["name"])
+        if isize and asize:
+            if not _size_close(isize, asize):
+                continue
+            size_note = "size ✓"
+        elif not isize:
+            n = re.search(r"(\d+)", it["unit"])
+            n = int(n.group(1)) if n else None
+            if n and acount:
+                if acount % n:
+                    continue                 # e.g. 48 pads can't be built from packs of 10
+                size_note = "count ✓"
+                it = dict(it, _count_qty=acount // n)
+            else:
+                size_note = "count ✓" if n and re.search(rf"\b{n}\b", title) else "size ?"
+        else:
+            size_note = "size ?"
+        cands.append({"item": it, "cover": cover, "size_note": size_note})
+    if not cands:
+        return None
+    cands.sort(key=lambda c: (-c["cover"], c["size_note"] != "size ✓"))
+    qty = qty_of(title, amz["size"])
+    tl = title.lower()
+    variety_words = any(w in tl for w in ("variety", "selection", "assorted", "mixed", " & ", " + ", ",", " and ", "bundle"))
+    strong = [c for c in cands if c["cover"] >= 0.75]
+    seen, uniq = set(), []
+    for c in strong:
+        if c["item"]["prod_no"] in seen:
+            continue
+        # a variety component needs a word that only it has, found in the title
+        others = set().union(*[_distinct(o["item"]["name"]) for o in strong if o is not c] or [set()])
+        own = _distinct(c["item"]["name"]) - others
+        if own and any(_word_hit(w, title_bag) for w in own):
+            seen.add(c["item"]["prod_no"]); uniq.append(c)
+    if variety_words and len(uniq) >= 2:
+        uniq = uniq[: (qty or len(uniq))]
+        per = max(1, (qty or len(uniq)) // len(uniq))
+        parts = [(c["item"], per) for c in uniq]
+        kind, cover = "variety", min(c["cover"] for c in uniq)
+        size_ok = all(c["size_note"] != "size ?" for c in uniq)
+    else:
+        best = cands[0]
+        parts = [(best["item"], max(best["item"].get("_count_qty") or 1, qty or 1))]
+        kind = "multipack" if (qty or 1) > 1 else "single"
+        cover, size_ok = best["cover"], best["size_note"] != "size ?"
+    conf = "High" if cover >= 0.99 and size_ok else ("Medium" if cover >= 0.75 and size_ok else "Low")
+    m = re.search(r"(\d+)\s*(flavours|flavors|varieties|types|scents)", tl)
+    if m and len(parts) < int(m.group(1)):
+        conf = "Low"                       # listing has more flavours than we can supply
+    return {"kind": kind, "parts": parts, "confidence": conf, "cover": round(cover, 2),
+            "size_ok": size_ok}
+
+
+def profit(amz, m):
+    cost = sum(it["unit_price"] * q for it, q in m["parts"])
+    vat = max(it["vat"] for it, _ in m["parts"])
+    price = amz["price"]
+    if not price:
+        return None
+    fba = amz["fba_fee"] if amz["fba_fee"] is not None else 3.00
+    ref = price * amz["ref_pct"]
+    pft = price - price * vat / (1 + vat) - ref - fba - cost
+    roi = round(pft / cost * 100, 1) if cost else 0
+    return {"cost": round(cost, 2), "vat": vat, "fees": round(ref + fba, 2),
+            "profit": round(pft, 2), "roi": roi, "suspicious": roi > 400}
+
+
+# ── state files ──────────────────────────────────────────────────────────────────
+
+def _write(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
+
+
+def _read(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def progress():
+    p = _read(PROGRESS_FILE, {"status": "idle"})
+    if p.get("status") == "running" and time.time() - p.get("heartbeat", 0) > 600:
+        p["status"] = "interrupted"          # server restarted mid-run
+    p["tokens_left"] = keepa_client.TOKENS_LEFT
+    return p
+
+
+def results():
+    return _read(RESULTS_FILE, [])
+
+
+def results_csv():
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Confidence", "Type", "ASIN", "Amazon title", "Rayburn items x qty", "Bundle cost",
+                "Sell price", "Price source", "Avg 90d", "Fees", "VAT", "Profit", "ROI %",
+                "Sellers", "Sold/mo", "Rank drops 30d", "BSR", "Category", "Amazon link"])
+    for r in results():
+        w.writerow([r["confidence"], r["kind"], r["asin"], r["title"], r["parts_text"], r["cost"],
+                    r["price"], r["price_src"], r["avg90"], r["fees"], f"{r['vat']*100:.0f}%",
+                    r["profit"], r["roi"], r["sellers"], r["monthly"], r["drops30"], r["rank"],
+                    r["category"], f"https://www.amazon.co.uk/dp/{r['asin']}"])
+    return buf.getvalue()
+
+
+# ── Discord ──────────────────────────────────────────────────────────────────────
+
+def _graph(asin):
+    if not keepa_client.KEEPA_KEY:
+        return None
+    try:
+        r = requests.get("https://api.keepa.com/graphimage", timeout=20, params={
+            "key": keepa_client.KEEPA_KEY, "domain": 2, "asin": asin, "range": 180,
+            "amazon": 1, "new": 1, "bb": 1, "salesrank": 1, "width": 800, "height": 400})
+        if r.ok and r.headers.get("content-type", "").startswith("image/"):
+            return r.content
+    except Exception:
+        pass
+    return None
+
+
+def post_discord(r):
+    hook = discord_client.WEBHOOK
+    if not hook:
+        return
+    icon = "🔥" if r["roi"] >= 30 else "🧩"
+    fields = [
+        {"name": "🧩 Build from Rayburn", "value": r["parts_text"][:1000], "inline": False},
+        {"name": "💷 Bundle cost", "value": f"£{r['cost']:.2f}", "inline": True},
+        {"name": f"🛒 Sell ({r['price_src']})", "value": f"£{r['price']:.2f}", "inline": True},
+        {"name": "📉 Avg 90d", "value": f"£{r['avg90']:.2f}" if r["avg90"] else "—", "inline": True},
+        {"name": "💰 Profit", "value": f"£{r['profit']:.2f}", "inline": True},
+        {"name": "📈 ROI", "value": f"{r['roi']:.0f}%", "inline": True},
+        {"name": "💸 Fees · VAT", "value": f"£{r['fees']:.2f} · {r['vat']*100:.0f}%", "inline": True},
+        {"name": "👥 Sellers", "value": str(r["sellers"]), "inline": True},
+        {"name": "🔔 Sold/mo", "value": str(r["monthly"] or "—"), "inline": True},
+        {"name": "🎯 Match", "value": f"{r['confidence']} ({r['kind']})", "inline": True},
+    ]
+    embed = {"title": f"{icon} {r['title'][:240]}", "url": f"https://www.amazon.co.uk/dp/{r['asin']}",
+             "color": 0x9B59B6, "fields": fields,
+             "footer": {"text": "Rayburn Bundle Finder • check the listing matches before buying"}}
+    png = _graph(r["asin"])
+    try:
+        if png:
+            embed["image"] = {"url": "attachment://keepa.png"}
+            requests.post(hook, data={"payload_json": json.dumps({"embeds": [embed]})},
+                          files={"files[0]": ("keepa.png", png, "image/png")}, timeout=20)
+        else:
+            requests.post(hook, json={"embeds": [embed]}, timeout=10)
+        time.sleep(1.2)
+    except Exception as e:
+        log.warning("Discord post failed: %s", e)
+
+
+# ── run ──────────────────────────────────────────────────────────────────────────
+
+def is_running():
+    return progress().get("status") == "running"
+
+
+def start(resume=True):
+    global _thread
+    if is_running():
+        return False
+    if os.path.exists(STOP_FILE):
+        os.remove(STOP_FILE)
+    _thread = threading.Thread(target=_run, args=(resume,), daemon=True)
+    _thread.start()
+    return True
+
+
+def stop():
+    open(STOP_FILE, "w").close()
+
+
+def _run(resume):
+    items = load_snapshot()
+    p = plan(items)
+    groups = brand_groups(items)
+    settings = db.get_all_settings()
+    filt = profit_engine.load_filters(settings or {})
+    min_profit, min_roi = filt["min_profit"], filt["min_roi"] * 100
+
+    prev = _read(PROGRESS_FILE, {})
+    done = set(prev.get("done", [])) if resume and prev.get("status") in ("running", "interrupted", "stopped") \
+        and prev.get("snapshot_items") == len(items) else set()
+    found = {r["asin"]: r for r in results()} if done else {}
+    st = {"status": "running", "started": prev.get("started") if done else datetime.now(timezone.utc).isoformat(),
+          "snapshot_items": len(items), "searches_total": len(p["searches"]), "done": sorted(done),
+          "matches": len(found), "leads": sum(1 for r in found.values() if r.get("lead")),
+          "current": "", "heartbeat": time.time(), "tokens_planned": p["tokens"]}
+    _write(PROGRESS_FILE, st)
+    log.info("Bundle finder: %d searches (%d already done)", len(p["searches"]), len(done))
+
+    for key, term in p["searches"]:
+        if os.path.exists(STOP_FILE):
+            st["status"] = "stopped"; break
+        tag = f"{key}|{term}"
+        if tag in done:
+            continue
+        st.update(current=term, heartbeat=time.time())
+        _write(PROGRESS_FILE, st)
+        data = keepa_client._request("search", {"domain": 2, "type": "product", "term": term,
+                                                "stats": 90, "page": 0})
+        for prod in (data or {}).get("products", []) or []:
+            amz = _amazon_info(prod)
+            if not amz["asin"] or amz["asin"] in found or not amz["price"]:
+                continue
+            m = match(amz, key, groups[key]["items"])
+            if not m:
+                continue
+            pf = profit(amz, m)
+            if not pf:
+                continue
+            row = {**{k: amz[k] for k in ("asin", "title", "price", "price_src", "avg90", "sellers",
+                                          "monthly", "drops30", "rank", "category")},
+                   **pf, "kind": m["kind"], "confidence": m["confidence"], "brand": key,
+                   "parts_text": " + ".join(f"{q}× {it['name']} (#{it['prod_no']}, £{it['unit_price']:.2f}, {it['unit']})"
+                                            for it, q in m["parts"])}
+            if row.pop("suspicious", False):
+                row["confidence"] = "Check"      # >400% ROI is nearly always a mismatch
+            row["lead"] = (row["profit"] >= min_profit and row["roi"] >= min_roi
+                           and row["confidence"] in ("High", "Medium"))
+            found[amz["asin"]] = row
+            if row["lead"]:
+                st["leads"] += 1
+                post_discord(row)
+        done.add(tag)
+        st.update(done=sorted(done), matches=len(found), heartbeat=time.time())
+        _write(RESULTS_FILE, sorted(found.values(), key=lambda r: -r["profit"]))
+        _write(PROGRESS_FILE, st)
+
+    if st["status"] == "running":
+        st["status"] = "done"
+    st.update(current="", heartbeat=time.time(), finished=datetime.now(timezone.utc).isoformat())
+    _write(RESULTS_FILE, sorted(found.values(), key=lambda r: -r["profit"]))
+    _write(PROGRESS_FILE, st)
+    log.info("Bundle finder %s: %d matches, %d leads", st["status"], st["matches"], st["leads"])

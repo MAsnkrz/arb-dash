@@ -6,13 +6,14 @@ Env:  KEEPA_API_KEY, DISCORD_WEBHOOK, SECRET_KEY, PORT (default 5000)
 import os, json, threading, logging
 from datetime import datetime, timezone
 from flask import (Flask, render_template, request, redirect, url_for,
-                   jsonify, flash, abort)
+                   jsonify, flash, abort, Response)
 
 import db
 import scanner
 import profit_engine
 import keepa_client
 import discord_client
+import bundle_finder
 from scrapers import REGISTRY
 
 logging.basicConfig(
@@ -182,6 +183,76 @@ def leads_page():
     min_roi = float(request.args.get("min_roi", 0.15))
     leads   = db.get_leads(limit=500, min_roi=min_roi)
     return render_template("leads.html", leads=leads, min_roi=min_roi)
+
+
+# ── Bundle finder (Rayburn → Amazon bundles) ─────────────────────────────────
+
+@app.route("/bundles")
+def bundles_page():
+    items = bundle_finder.load_snapshot()
+    p = bundle_finder.plan(items) if items else None
+    snap_time = None
+    if os.path.exists(bundle_finder.SNAPSHOT_FILE):
+        from datetime import datetime
+        snap_time = datetime.fromtimestamp(os.path.getmtime(bundle_finder.SNAPSHOT_FILE)).strftime("%d %b %Y %H:%M")
+    conf = request.args.get("conf", "lead")
+    rows = bundle_finder.results()
+    if conf == "lead":
+        shown = [r for r in rows if r.get("lead")]
+    elif conf == "all":
+        shown = rows
+    else:
+        shown = [r for r in rows if r.get("confidence") == conf]
+    return render_template("bundles.html", plan=p, snap_time=snap_time, rows=shown[:500],
+                           total=len(rows), conf=conf, prog=bundle_finder.progress())
+
+
+@app.route("/bundles/snapshot", methods=["POST"])
+def bundles_snapshot():
+    f = request.files.get("snapshot")
+    if not f or not f.filename:
+        flash("Choose the rayburn_snapshot.json file first", "warning")
+        return redirect(url_for("bundles_page"))
+    try:
+        data = json.loads(f.read().decode("utf-8-sig"))
+        assert isinstance(data, (dict, list)) and len(data) > 0
+    except Exception:
+        flash("That file isn't a valid Rayburn snapshot (JSON)", "error")
+        return redirect(url_for("bundles_page"))
+    os.makedirs(os.path.dirname(bundle_finder.SNAPSHOT_FILE), exist_ok=True)
+    with open(bundle_finder.SNAPSHOT_FILE, "w") as out:
+        json.dump(data, out)
+    flash(f"Snapshot uploaded — {len(data):,} products", "success")
+    return redirect(url_for("bundles_page"))
+
+
+@app.route("/bundles/start", methods=["POST"])
+def bundles_start():
+    if not bundle_finder.load_snapshot():
+        flash("Upload a Rayburn snapshot first", "warning")
+    elif not bundle_finder.start(resume=request.form.get("fresh") != "1"):
+        flash("The bundle finder is already running", "warning")
+    else:
+        flash("Bundle finder started — leave it running overnight", "success")
+    return redirect(url_for("bundles_page"))
+
+
+@app.route("/bundles/stop", methods=["POST"])
+def bundles_stop():
+    bundle_finder.stop()
+    flash("Stopping after the current search…", "warning")
+    return redirect(url_for("bundles_page"))
+
+
+@app.route("/bundles/results.csv")
+def bundles_csv():
+    return Response(bundle_finder.results_csv(), mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=rayburn_bundles.csv"})
+
+
+@app.route("/api/bundles")
+def api_bundles():
+    return jsonify(bundle_finder.progress())
 
 
 @app.route("/api/stats")
