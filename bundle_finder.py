@@ -234,6 +234,14 @@ def _rare_words(brand_key, group_items):
     return _rare_cache[ck]
 
 
+FLAVOURS = set("""lemon lime orange cherry strawberry raspberry blackcurrant apple pear peach mango
+pineapple coconut banana grape berry berries vanilla chocolate caramel toffee mint peppermint spearmint
+lavender rose jasmine vanilla citrus ocean cotton linen fresh original sensitive cucumber aloe honey
+cinnamon ginger chilli garlic onion cheese cheddar tomato chicken beef bacon prawn salt vinegar bbq
+pine eucalyptus floral spring meadow tropical summer winter apricot plum fig almond hazelnut pistachio
+peanut cashew walnut coffee mocha latte cappuccino regular super light heavy normal night day""".split())
+
+
 COUNT_RE = re.compile(r"(\d+)\s*(?:x\s*)?(pads|towels|tampons|liners|sachets|bags|count|ct|pcs|pieces|wipes|capsules|pods|tablets)\b")
 
 
@@ -267,6 +275,9 @@ def match(amz, brand_key, group_items):
             continue
         if not any(_word_hit(w, title_bag) for w in rare.get(it["prod_no"], rw)):
             continue                     # flavour / variant word must be there
+        iflav = {w for w in rw if w in FLAVOURS}
+        if iflav and not all(w in title_bag for w in iflav):
+            continue                     # e.g. "Fresh Lemon" item vs "Frosted Cherry" listing
         isize = size_of(it["unit"]) or size_of(it["name"])
         if isize and asize:
             if not _size_close(isize, asize):
@@ -313,6 +324,9 @@ def match(amz, brand_key, group_items):
         kind = "multipack" if (qty or 1) > 1 else "single"
         cover, size_ok = best["cover"], best["size_note"] != "size ?"
     conf = "High" if cover >= 0.99 and size_ok else ("Medium" if cover >= 0.75 and size_ok else "Low")
+    # a listing naming many different products, but only one of them matched
+    if kind != "variety" and (tl.count(",") >= 2 or re.search(r"\d+\s*piece", tl)) and variety_words:
+        conf = "Low"
     m = re.search(r"(\d+)\s*(flavours|flavors|varieties|types|scents)", tl)
     if m and len(parts) < int(m.group(1)):
         conf = "Low"                       # listing has more flavours than we can supply
