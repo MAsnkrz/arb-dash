@@ -137,6 +137,15 @@
             <form method="post" action="/bundles/stop"><button class="btn btn-sm" style="background:#222;color:var(--muted);border:1px solid var(--border)"><i class="bi bi-stop-fill me-1"></i>Stop</button></form>
             <a href="/bundles/results.csv" class="btn btn-sm btn-outline-pink ms-auto"><i class="bi bi-download me-1"></i>CSV (all {{ total }})</a>
           </div>
+          <form method="post" action="/bundles/filters" class="d-flex gap-2 align-items-center flex-wrap mt-3" style="font-size:.85rem">
+            <span class="text-muted">Lead filters:</span>
+            <label>Min sellers <input name="bundle_min_sellers" value="{{ bfilt.bundle_min_sellers }}" size="3" class="form-control form-control-sm d-inline-block" style="width:60px;background:#111;color:var(--text);border-color:var(--border)"></label>
+            <label>Min sales/mo <input name="bundle_min_monthly" value="{{ bfilt.bundle_min_monthly }}" size="3" class="form-control form-control-sm d-inline-block" style="width:60px;background:#111;color:var(--text);border-color:var(--border)"></label>
+            <button class="btn btn-sm btn-outline-pink">Save &amp; apply</button>
+            <span class="text-muted" style="font-size:.75rem">(sales = Amazon "bought last month", else rank drops in 30 days)</span>
+          </form>
+          <form method="post" action="/bundles/start" class="mt-2"><input type="hidden" name="mode" value="rematch">
+            <button class="btn btn-sm btn-outline-pink"><i class="bi bi-magic me-1"></i>Re-match saved results (free)</button></form>
           <div class="text-muted mt-2" style="font-size:.75rem">Leads (High/Medium match, your Settings profit &amp; ROI filters) go to Discord with the 180-day Keepa graph. Matches over 400% ROI are marked <b>Check</b> — almost always a mismatch.</div>
         </div></div>
     </div>
@@ -191,11 +200,11 @@ async function poll(){
     const total = p.searches_total || 0, done = (p.done||[]).length;
     const pct = total ? Math.round(done/total*100) : 0;
     document.getElementById('bar').style.width = pct + '%';
-    const modeName = {full:'Full run', update:'Update', recheck_leads:'Amazon recheck (leads)', recheck_all:'Amazon recheck (all)'}[p.mode||'full'];
+    const modeName = {rematch:'Re-match', full:'Full run', update:'Update', recheck_leads:'Amazon recheck (leads)', recheck_all:'Amazon recheck (all)'}[p.mode||'full'];
     const label = {running:'🟢 Running', done:'✅ Finished', error:'❌ Error', stopped:'⏹ Stopped', interrupted:'⚠️ Interrupted — press Start / Resume', idle:'Not started'}[p.status] || p.status;
     document.getElementById('prog').innerHTML = `<b>${label}</b> <span class="text-muted">${p.status!=='idle'?modeName:''}</span>` + (total ? ` · ${done}/${total} ${(p.mode||'').startsWith('recheck')?'batches':'searches'} (${pct}%)` : '')
       + ` · ${p.matches||0} matches · <b style="color:var(--green)">${p.leads||0} leads</b>` + (p.new_leads ? ` · ${p.new_leads} new` : '')
-      + (p.repriced ? ` · ${p.repriced} repriced` : '') + (p.error ? `<div style="color:var(--red)">Error: ${p.error}</div>` : '')
+      + (p.repriced ? ` · ${p.repriced} repriced` : '') + (p.rematched != null ? ` · ${p.rematched} changed, ${p.dropped||0} dropped` : '') + (p.error ? `<div style="color:var(--red)">Error: ${p.error}</div>` : '')
       + (p.current ? `<div class="text-muted" style="font-size:.8rem">Searching: “${p.current}”</div>` : '')
       + (p.tokens_left != null ? `<div class="text-muted" style="font-size:.8rem">Keepa tokens left: ${p.tokens_left}</div>` : '');
   }catch(e){}
