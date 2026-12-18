@@ -48,7 +48,7 @@ ABBREV = {
 }
 
 STOP = set("""the and with for of pack packs bundle x g gm ml kg ltr l new box bag bags by
-each total count ct size per original assorted variety selection multipack gift sharing
+each total count ct size per assorted variety selection multipack gift sharing
 large mini individual individually wrapped perfect suitable vegetarians vegetarian vegan
 set party booklet in from on to a an pmp rrp price marked pm""".split())
 
@@ -113,17 +113,19 @@ def _size_close(a, b):
     return a[1] == b[1] and abs(a[0] - b[0]) <= max(a[0], b[0]) * 0.05
 
 
-QTY_PATTERNS = [r"csx\s*(\d+)", r"pack of (\d+)", r"(\d+)\s*-?\s*pack\b", r"\b(\d+)\s*x\s*\d",
+QTY_PATTERNS = [r"\d\s*(?:ml|g|gm|l|kg|cl)\s*\((\d+)\)", r"csx\s*(\d+)", r"pack of (\d+)", r"(\d+)\s*-?\s*pack\b", r"\b(\d+)\s*x\s*\d",
                 r"\bx\s*(\d+)\b", r"\b(\d+)\s*x\b", r"bundle of (\d+)", r"\((\d+)-pack\)",
                 r"total\s*-?\s*(\d+)", r"(\d+)\s*(?:bags|tins|boxes|tubs|packets|bottles|cans|jars)\b"]
 
 
 def qty_of(title, size_field=""):
-    t = f"{title} | {size_field}".lower()
-    for p in QTY_PATTERNS:
-        m = re.search(p, t)
-        if m and 1 < int(m.group(1)) <= 48:
-            return int(m.group(1))
+    """Number of units in the listing. The title wins over Amazon's size field."""
+    for t in (title, size_field):
+        t = (t or "").lower().replace("×", "x").replace("✕", "x")
+        for p in QTY_PATTERNS:
+            m = re.search(p, t)
+            if m and 1 < int(m.group(1)) <= 48:
+                return int(m.group(1))
     return None
 
 
@@ -235,6 +237,9 @@ def _rare_words(brand_key, group_items):
     return _rare_cache[ck]
 
 
+WEAK_VARIANT = {"fresh", "original", "classic", "regular", "normal", "plus", "extra", "new",
+                "strong", "light", "active", "care", "pure", "max", "ultra", "advanced"}
+
 FLAVOURS = set("""lemon lime orange cherry strawberry raspberry blackcurrant apple pear peach mango
 pineapple coconut banana grape berry berries vanilla chocolate caramel toffee mint peppermint spearmint
 lavender rose jasmine vanilla citrus ocean cotton linen fresh original sensitive cucumber aloe honey
@@ -247,7 +252,7 @@ COUNT_RE = re.compile(r"(\d+)\s*(?:x\s*)?(pads|towels|tampons|liners|sachets|bag
 
 
 def _amazon_count(title, size):
-    t = f"{title} {size}".lower()
+    t = f"{title} {size}".lower().replace("×", "x")
     m = re.search(r"(\d+)\s*x\s*(\d+)", t)
     if m and int(m.group(1)) <= 48:
         return int(m.group(1)) * int(m.group(2))
@@ -257,7 +262,7 @@ def _amazon_count(title, size):
 
 def match(amz, brand_key, group_items):
     """Return a match dict or None. Loose on wording, careful on size."""
-    title = amz["title"]
+    title = (amz["title"] or "").replace("×", "x")
     bag = set(_tokens(f"{title} {amz['brand']} {amz['manufacturer']}"))
     if not _word_hit(_bk(ABBREV.get(brand_key, brand_key)), bag):
         return None
@@ -296,10 +301,12 @@ def match(amz, brand_key, group_items):
                 size_note = "count ✓" if n and re.search(rf"\b{n}\b", title) else "size ?"
         else:
             size_note = "size ?"
-        cands.append({"item": it, "cover": cover, "size_note": size_note})
+        cands.append({"item": it, "cover": cover, "hits": hits, "misses": len(rw) - hits,
+                      "size_note": size_note})
     if not cands:
         return None
-    cands.sort(key=lambda c: (-c["cover"], c["size_note"] != "size ✓"))
+    # fewest Rayburn words missing from the title first, then most words matched
+    cands.sort(key=lambda c: (c["misses"], -c["hits"], c["size_note"] != "size ✓"))
     qty = qty_of(title, amz["size"])
     tl = title.lower()
     variety_words = any(w in tl for w in ("variety", "selection", "assorted", "mixed", " & ", " + ", ",", " and ", "bundle"))
@@ -313,21 +320,41 @@ def match(amz, brand_key, group_items):
         own = _distinct(c["item"]["name"]) - others
         if own and any(_word_hit(w, title_bag) for w in own):
             seen.add(c["item"]["prod_no"]); uniq.append(c)
-    if variety_words and len(uniq) >= 2:
-        uniq = uniq[: (qty or len(uniq))]
-        per = max(1, (qty or len(uniq)) // len(uniq))
-        parts = [(c["item"], per) for c in uniq]
-        kind, cover = "variety", min(c["cover"] for c in uniq)
-        size_ok = all(c["size_note"] != "size ?" for c in uniq)
+    # a variety component must be named by a specific word, not just "fresh"/"plus" etc.
+    def _specific(c):
+        others = set().union(*[_distinct(o["item"]["name"]) for o in uniq if o is not c] or [set()])
+        own = _distinct(c["item"]["name"]) - others
+        return any(_word_hit(w, title_bag) for w in own if w not in WEAK_VARIANT)
+    uniq_specific = [c for c in uniq if _specific(c)]
+    incomplete = False
+    variety_ok = False
+    if variety_words and len(uniq_specific) >= 2:
+        total = qty or len(uniq_specific)
+        if total % len(uniq_specific) == 0 and total >= len(uniq_specific):
+            variety_ok = True
+        else:
+            incomplete = True            # e.g. "Bombay, Balti, London 3x" but Balti not stocked
+    if variety_ok:
+        per = total // len(uniq_specific)
+        parts = [(c["item"], per) for c in uniq_specific]
+        kind, cover = "variety", min(c["cover"] for c in uniq_specific)
+        size_ok = all(c["size_note"] != "size ?" for c in uniq_specific)
     else:
         best = cands[0]
-        parts = [(best["item"], max(best["item"].get("_count_qty") or 1, qty or 1))]
-        kind = "multipack" if (qty or 1) > 1 else "single"
+        units = best["item"].get("_count_qty") or qty or 1
+        if qty and best["item"].get("_count_qty") and best["item"]["_count_qty"] != qty:
+            units = max(qty, best["item"]["_count_qty"])
+        parts = [(best["item"], units)]
+        kind = "multipack" if units > 1 else "single"
         cover, size_ok = best["cover"], best["size_note"] != "size ?"
-    conf = "High" if cover >= 0.99 and size_ok else ("Medium" if cover >= 0.75 and size_ok else "Low")
-    # a listing naming many different products, but only one of them matched
-    if kind != "variety" and (tl.count(",") >= 2 or re.search(r"\d+\s*piece", tl)) and variety_words:
+    misses = max(c["misses"] for c in (uniq_specific if variety_ok else [cands[0]]))
+    conf = "High" if cover >= 0.99 and size_ok else ("Medium" if cover >= 0.6 and size_ok and misses <= 1 else "Low")
+    if incomplete:
         conf = "Low"
+    # a listing naming many different products, but only one of them matched
+    sizes = {m.group(0).replace(" ", "") for m in re.finditer(r"\d+(?:\.\d+)?\s*(?:ml|g|kg|l|ltr)\b", tl)}
+    if kind != "variety" and (len(sizes) >= 2 or re.search(r"\d+\s*piece", tl)) and variety_words:
+        conf = "Low"                       # a kit of different products (e.g. 750ml + 350g + 300ml)
     m = re.search(r"(\d+)\s*(flavours|flavors|varieties|types|scents)", tl)
     if m and len(parts) < int(m.group(1)):
         conf = "Low"                       # listing has more flavours than we can supply
@@ -545,6 +572,25 @@ def stop():
     open(STOP_FILE, "w").close()
 
 
+BUNDLE_FILTER_DEFAULTS = {"bundle_min_sellers": 2, "bundle_min_monthly": 20}
+
+
+def bundle_filters():
+    st = db.get_all_settings() or {}
+    out = {}
+    for k, d in BUNDLE_FILTER_DEFAULTS.items():
+        try:
+            out[k] = int(float(st.get(k, d)))
+        except (TypeError, ValueError):
+            out[k] = d
+    return out
+
+
+def est_monthly(row):
+    """Amazon's 'bought in past month', else rank drops in 30 days (≈ sales)."""
+    return row.get("monthly") or row.get("drops30") or 0
+
+
 def _filters():
     filt = profit_engine.load_filters(db.get_all_settings() or {})
     return filt["min_profit"], filt["min_roi"] * 100
@@ -555,8 +601,12 @@ def _set_lead(row, min_profit, min_roi):
     was = row.get("lead", False)
     if row.get("confidence") != "Check" and row.get("roi", 0) > 400:
         row["confidence"] = "Check"
-    row["lead"] = (not row.get("unavailable") and row["profit"] >= min_profit
-                   and row["roi"] >= min_roi and row["confidence"] in ("High", "Medium"))
+    bf = bundle_filters()
+    row["lead"] = (not row.get("unavailable") and not row.get("no_offer")
+                   and row["profit"] >= min_profit and row["roi"] >= min_roi
+                   and row["confidence"] in ("High", "Medium")
+                   and (row.get("sellers") or 0) >= bf["bundle_min_sellers"]
+                   and est_monthly(row) >= bf["bundle_min_monthly"])
     return row["lead"] and not was
 
 
@@ -565,7 +615,8 @@ def _make_row(amz, m, key):
     if not pf:
         return None
     row = {**{k: amz[k] for k in ("asin", "title", "price", "price_src", "avg90", "sellers",
-                                  "monthly", "drops30", "rank", "category")},
+                                  "monthly", "drops30", "rank", "category", "size", "brand",
+                                  "manufacturer")},
            **pf, "kind": m["kind"], "confidence": m["confidence"], "brand": key,
            "ref_pct": amz["ref_pct"], "fba_fee": amz["fba_fee"],
            "parts": [{"prod_no": it["prod_no"], "name": it["name"], "qty": q,
@@ -686,6 +737,53 @@ def _recheck_amazon(found, st, min_profit, min_roi, leads_only):
         _write(PROGRESS_FILE, st)
 
 
+def refilter():
+    """Re-apply lead filters to saved results (no tokens, no Discord posts)."""
+    min_profit, min_roi = _filters()
+    rows = results()
+    for r in rows:
+        r["lead"] = False
+        _set_lead(r, min_profit, min_roi)
+    _write(RESULTS_FILE, rows)
+    st = _read(PROGRESS_FILE, {})
+    st["leads"] = sum(1 for r in rows if r.get("lead"))
+    _write(PROGRESS_FILE, st)
+    return st["leads"]
+
+
+def _rematch(found, st, min_profit, min_roi):
+    """Re-run the matcher on saved listings with the current rules (no Keepa tokens)."""
+    items = load_snapshot()
+    groups = brand_groups(items)
+    dropped = changed = 0
+    for asin, row in list(found.items()):
+        g = groups.get(row.get("brand"))
+        amz = {"title": row["title"], "brand": row.get("brand_amz") or row.get("brand") or "",
+               "manufacturer": row.get("manufacturer") or "", "size": row.get("size") or ""}
+        m = match(amz, row.get("brand"), g["items"]) if g else None
+        if not m:
+            del found[asin]; dropped += 1
+            continue
+        old_cost = row["cost"]
+        new_cost = round(sum(it["unit_price"] * q for it, q in m["parts"]), 2)
+        sig_old = (sorted((p["prod_no"], p["qty"]) for p in row.get("parts") or []), row["confidence"])
+        row["parts"] = [{"prod_no": it["prod_no"], "name": it["name"], "qty": q,
+                         "price": it["unit_price"], "unit": it["unit"], "ean": it["ean"],
+                         "url": RAYBURN_URL.format(it["prod_no"])} for it, q in m["parts"]]
+        row["parts_text"] = _parts_text(row)
+        row["profit"] = round(row["profit"] + old_cost - new_cost, 2)
+        row["cost"] = new_cost
+        row["roi"] = round(row["profit"] / new_cost * 100, 1) if new_cost else 0
+        row["kind"], row["confidence"] = m["kind"], m["confidence"]
+        row["vat"] = max(it["vat"] for it, _ in m["parts"])
+        row["unavailable"] = False
+        row["lead"] = False
+        _set_lead(row, min_profit, min_roi)     # no Discord posts for re-matched rows
+        if (sorted((p["prod_no"], p["qty"]) for p in row["parts"]), row["confidence"]) != sig_old:
+            changed += 1
+    st.update(rematched=changed, dropped=dropped)
+
+
 def _run(resume, mode="full"):
     try:
         _run_inner(resume, mode)
@@ -727,6 +825,13 @@ def _run_inner(resume, mode):
         _reprice_from_snapshot(found, st, min_profit, min_roi)
         _write(RESULTS_FILE, sorted(found.values(), key=lambda r: -r["profit"]))
         _search_loop(d["searches"], groups, found, set(), st, min_profit, min_roi)
+
+    elif mode == "rematch":
+        found = {r["asin"]: r for r in results()}
+        st.update(current="Re-matching saved results", searches_total=1)
+        _write(PROGRESS_FILE, st)
+        _rematch(found, st, min_profit, min_roi)
+        st["done"] = [1]
 
     else:  # "recheck_leads" / "recheck_all"
         found = {r["asin"]: r for r in results()}

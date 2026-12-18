@@ -209,7 +209,7 @@ def bundles_page():
     n_leads = sum(1 for r in rows if r.get("lead"))
     n_live = sum(1 for r in rows if not r.get("unavailable") and r.get("confidence") != "Check")
     return render_template("bundles.html", plan=p, snap_time=snap_time, rows=shown[:500], diff=d,
-                           n_leads=n_leads, n_live=n_live,
+                           n_leads=n_leads, n_live=n_live, bfilt=bundle_finder.bundle_filters(),
                            total=len(rows), conf=conf, prog=bundle_finder.progress())
 
 
@@ -236,12 +236,13 @@ def bundles_snapshot():
 @app.route("/bundles/start", methods=["POST"])
 def bundles_start():
     mode = request.form.get("mode", "full")
-    if mode not in ("full", "update", "recheck_leads", "recheck_all"):
+    if mode not in ("full", "update", "recheck_leads", "recheck_all", "rematch"):
         mode = "full"
     msgs = {"full": "Full run started — leave it running overnight",
             "update": "Update started — only changed brands are searched",
             "recheck_leads": "Rechecking Amazon prices for your leads",
-            "recheck_all": "Rechecking Amazon prices for all matches"}
+            "recheck_all": "Rechecking Amazon prices for all matches",
+            "rematch": "Re-matching saved results with the latest rules (no Keepa tokens)"}
     if not bundle_finder.load_snapshot():
         flash("Upload a Rayburn snapshot first", "warning")
     elif mode == "update" and not bundle_finder.diff():
@@ -250,6 +251,17 @@ def bundles_start():
         flash("The bundle finder is already running", "warning")
     else:
         flash(msgs[mode], "success")
+    return redirect(url_for("bundles_page"))
+
+
+@app.route("/bundles/filters", methods=["POST"])
+def bundles_filters():
+    for k in bundle_finder.BUNDLE_FILTER_DEFAULTS:
+        v = request.form.get(k, "").strip()
+        if v.isdigit():
+            db.set_setting(k, v)
+    n = bundle_finder.refilter()
+    flash(f"Bundle filters saved — {n} leads now pass", "success")
     return redirect(url_for("bundles_page"))
 
 
